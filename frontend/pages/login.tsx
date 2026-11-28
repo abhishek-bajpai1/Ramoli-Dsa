@@ -4,7 +4,6 @@ import { useRouter } from 'next/router';
 import { AlertCircle, LogIn, UserPlus, CheckCircle2 } from 'lucide-react';
 import NativeModal from '@/components/NativeModal';
 import { usePortal } from '@/lib/store';
-import { UserRole } from '@/lib/types';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -14,7 +13,6 @@ export default function LoginPage() {
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [selectedRole, setSelectedRole] = useState<UserRole>('ADMIN');
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -38,7 +36,7 @@ export default function LoginPage() {
     const result =
       mode === 'signin'
         ? await login(email, password)
-        : await signup(name, email, password, selectedRole);
+        : await signup(name, email, password);
     setSubmitting(false);
 
     if (!result.ok) {
@@ -108,7 +106,7 @@ export default function LoginPage() {
         <p className="muted" style={{ margin: '0 0 1.25rem', fontSize: '0.85rem' }}>
           {mode === 'signin'
             ? 'Authenticate with your Ramoli Finance account.'
-            : 'Register an Admin or DSA Partner account stored in MongoDB.'}
+            : 'Create a DSA Partner account to register and track your onboarding status.'}
         </p>
 
         {error && (
@@ -213,21 +211,6 @@ export default function LoginPage() {
             </div>
           </div>
 
-          {mode === 'signup' && (
-            <div className="field">
-              <label htmlFor="signup-role">Account Role</label>
-              <select
-                id="signup-role"
-                name="role"
-                value={selectedRole}
-                onChange={(e) => setSelectedRole(e.target.value as UserRole)}
-              >
-                <option value="ADMIN">Admin</option>
-                <option value="DSA">DSA Partner</option>
-              </select>
-            </div>
-          )}
-
           <button
             type="submit"
             className="btn btn-primary"
@@ -269,7 +252,7 @@ export default function LoginPage() {
           onClick={async () => {
             setError('');
             setSubmitting(true);
-            const res = await loginWithGoogle(selectedRole);
+            const res = await loginWithGoogle();
             setSubmitting(false);
             if (!res.ok) {
               setError(res.error || 'Google sign-in failed.');

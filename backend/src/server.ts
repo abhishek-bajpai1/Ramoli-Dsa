@@ -215,14 +215,28 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
+const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
+  .split(',')
+  .map((e) => e.trim().toLowerCase())
+  .filter(Boolean);
+
+async function getRequestUser(req: express.Request) {
+  const headerEmail = String(req.headers['x-user-email'] || '')
+    .trim()
+    .toLowerCase();
+  if (!headerEmail) return null;
+  return UserModel.findOne({ email: headerEmail });
+}
+
 app.post('/api/auth/firebase-sync', async (req, res) => {
   try {
-    const { firebaseUid, email, name, role } = req.body || {};
+    const { firebaseUid, email, name } = req.body || {};
     if (!firebaseUid || !email) {
       res.status(400).json({ error: 'firebaseUid and email are required.' });
       return;
     }
     const normalized = String(email).trim().toLowerCase();
+    const isConfiguredAdmin = ADMIN_EMAILS.includes(normalized);
     let user = await UserModel.findOne({
       $or: [{ firebaseUid: String(firebaseUid) }, { email: normalized }],
     });
@@ -232,11 +246,12 @@ app.post('/api/auth/firebase-sync', async (req, res) => {
         firebaseUid: String(firebaseUid),
         email: normalized,
         name: String(name || normalized.split('@')[0]).trim(),
-        role: role === 'ADMIN' ? 'ADMIN' : 'DSA',
+        role: isConfiguredAdmin ? 'ADMIN' : 'DSA',
       });
     } else {
       if (!user.firebaseUid) user.firebaseUid = String(firebaseUid);
       if (name && !user.name) user.name = String(name).trim();
+      if (isConfiguredAdmin && user.role !== 'ADMIN') user.role = 'ADMIN';
       await user.save();
     }
 
@@ -255,8 +270,14 @@ app.post('/api/auth/firebase-sync', async (req, res) => {
 });
 
 // ==================== DSAs ====================
-app.get('/api/dsas', async (_req, res) => {
+app.get('/api/dsas', async (req, res) => {
   try {
+    const caller = await getRequestUser(req);
+    if (caller && caller.role !== 'ADMIN') {
+      const own = await DsaModel.find({ email: caller.email }).sort({ createdAt: -1 });
+      res.json(own.map(serializeDsa));
+      return;
+    }
     const list = await DsaModel.find().sort({ createdAt: -1 });
     res.json(list.map(serializeDsa));
   } catch (err) {
@@ -318,6 +339,11 @@ app.post('/api/dsas', async (req, res) => {
 
 app.patch('/api/dsas/:id/status', async (req, res) => {
   try {
+    const caller = await getRequestUser(req);
+    if (!caller || caller.role !== 'ADMIN') {
+      res.status(403).json({ error: 'Admin access required to update DSA status.' });
+      return;
+    }
     const { status, remarks } = req.body || {};
     if (!['Draft', 'Pending', 'Active', 'Rejected'].includes(status)) {
       res.status(400).json({ error: 'Invalid status value.' });
@@ -430,6 +456,11 @@ app.post('/api/kyc/verify-aadhaar-xml', upload.single('file'), (req, res) => {
 
 app.patch('/api/dsas/:id/verify-pan', async (req, res) => {
   try {
+    const caller = await getRequestUser(req);
+    if (!caller || caller.role !== 'ADMIN') {
+      res.status(403).json({ error: 'Admin access required to verify PAN.' });
+      return;
+    }
     const existing = await DsaModel.findById(req.params.id);
     if (!existing) {
       res.status(404).json({ error: 'DSA not found.' });

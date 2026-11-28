@@ -17,7 +17,7 @@ import { maskAccountNumber, maskPan, statusBadgeClass, validatePanForCategory } 
 export default function DsaDetailPage() {
   const router = useRouter();
   const { id } = router.query;
-  const { role, dsas, updateStatus, markPanVerified } = usePortal();
+  const { user, role, dsas, updateStatus, markPanVerified } = usePortal();
 
   const dsa = dsas.find((d) => d.id === id);
   const [rejectOpen, setRejectOpen] = useState(false);
@@ -29,7 +29,20 @@ export default function DsaDetailPage() {
         <div className="card">
           <p>DSA record not found.</p>
           <Link href="/" className="btn btn-outline">
-            <ArrowLeft size={15} /> Back to DSA Network
+            <ArrowLeft size={15} /> Back to Home
+          </Link>
+        </div>
+      </PortalLayout>
+    );
+  }
+
+  if (role === 'DSA' && user && dsa.email.toLowerCase() !== user.email.toLowerCase()) {
+    return (
+      <PortalLayout title="Access Denied">
+        <div className="card">
+          <p>You can only view your own DSA partner profile.</p>
+          <Link href="/" className="btn btn-outline">
+            <ArrowLeft size={15} /> Back to My Status
           </Link>
         </div>
       </PortalLayout>

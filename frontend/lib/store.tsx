@@ -27,14 +27,12 @@ interface PortalContextValue {
   apiError: string | null;
   user: AuthUser | null;
   role: UserRole;
-  setRole: (role: UserRole) => void;
   login: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
-  loginWithGoogle: (selectedRole?: UserRole) => Promise<{ ok: boolean; error?: string }>;
+  loginWithGoogle: () => Promise<{ ok: boolean; error?: string }>;
   signup: (
     name: string,
     email: string,
-    password: string,
-    role: UserRole
+    password: string
   ) => Promise<{ ok: boolean; error?: string }>;
   resetPassword: (email: string) => Promise<{ ok: boolean; error?: string }>;
   logout: () => Promise<void>;
@@ -86,37 +84,32 @@ function friendlyFirebaseError(err: unknown): string {
 export function PortalProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [token, setToken] = useState<string | null>(null);
-  const [role, setRoleState] = useState<UserRole>('ADMIN');
+  const [role, setRoleState] = useState<UserRole>('DSA');
   const [dsas, setDsas] = useState<DsaMember[]>([]);
   const [hydrated, setHydrated] = useState(false);
   const [loadingDsas, setLoadingDsas] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
 
   const syncWithBackend = useCallback(
-    async (
-      firebaseUid: string,
-      email: string,
-      name: string,
-      preferredRole?: UserRole
-    ): Promise<AuthUser> => {
+    async (firebaseUid: string, email: string, name: string): Promise<AuthUser> => {
       try {
         const res = await fetch(`${API_BASE}/auth/firebase-sync`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ firebaseUid, email, name, role: preferredRole }),
+          body: JSON.stringify({ firebaseUid, email, name }),
         });
         if (res.ok) {
           const data = await res.json();
           if (data.user) return data.user;
         }
       } catch {
-        // Fallback to Firebase profile if backend is temporarily unreachable
+        // Fallback to DSA role if backend is temporarily unreachable
       }
       return {
         id: firebaseUid,
         email,
         name: name || email.split('@')[0],
-        role: preferredRole || 'DSA',
+        role: 'DSA',
       };
     },
     []
@@ -152,12 +145,20 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     return () => unsubscribe();
   }, [syncWithBackend]);
 
+  const authHeaders = useCallback((): Record<string, string> => {
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    if (user?.email) headers['x-user-email'] = user.email;
+    return headers;
+  }, [token, user?.email]);
+
   const refreshDsas = useCallback(async () => {
+    if (!user?.email) return;
     setLoadingDsas(true);
     setApiError(null);
     try {
       const res = await fetch(`${API_BASE}/dsas`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        headers: authHeaders(),
       });
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
@@ -170,20 +171,13 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoadingDsas(false);
     }
-  }, [token]);
+  }, [authHeaders, user?.email]);
 
   useEffect(() => {
     if (hydrated && user) {
       refreshDsas();
     }
   }, [hydrated, user, refreshDsas]);
-
-  const setRole = (nextRole: UserRole) => {
-    setRoleState(nextRole);
-    if (user) {
-      setUser({ ...user, role: nextRole });
-    }
-  };
 
   const login = async (
     email: string,
@@ -210,9 +204,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const loginWithGoogle = async (
-    selectedRole?: UserRole
-  ): Promise<{ ok: boolean; error?: string }> => {
+  const loginWithGoogle = async (): Promise<{ ok: boolean; error?: string }> => {
     const fbAuth = getFirebaseAuth();
     if (!fbAuth) {
       return { ok: false, error: 'Firebase Auth is not configured.' };
@@ -224,8 +216,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       const synced = await syncWithBackend(
         cred.user.uid,
         cred.user.email || '',
-        cred.user.displayName || (cred.user.email || 'user').split('@')[0],
-        selectedRole
+        cred.user.displayName || (cred.user.email || 'user').split('@')[0]
       );
       setToken(idToken);
       setUser(synced);
@@ -239,8 +230,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   const signup = async (
     name: string,
     email: string,
-    password: string,
-    selectedRole: UserRole
+    password: string
   ): Promise<{ ok: boolean; error?: string }> => {
     const fbAuth = getFirebaseAuth();
     if (!fbAuth) {
@@ -253,8 +243,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       const synced = await syncWithBackend(
         cred.user.uid,
         cred.user.email || email.trim(),
-        name.trim(),
-        selectedRole
+        name.trim()
       );
       setToken(idToken);
       setUser(synced);
@@ -318,7 +307,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...authHeaders(),
         },
         body: JSON.stringify({ status, remarks }),
       });
@@ -336,7 +325,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...authHeaders(),
         },
         body: JSON.stringify({ verified }),
       });
@@ -375,7 +364,6 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         apiError,
         user,
         role,
-        setRole,
         login,
         loginWithGoogle,
         signup,

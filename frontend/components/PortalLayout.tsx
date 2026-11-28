@@ -1,9 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
-import { Users, UserPlus, Menu, X, LogOut, LogIn } from 'lucide-react';
+import { Users, UserPlus, Menu, X, LogOut, LogIn, ShieldCheck } from 'lucide-react';
 import { usePortal } from '@/lib/store';
-import { UserRole } from '@/lib/types';
 
 export default function PortalLayout({
   title,
@@ -15,7 +14,7 @@ export default function PortalLayout({
   children: React.ReactNode;
 }) {
   const router = useRouter();
-  const { hydrated, user, role, setRole, logout, dsas } = usePortal();
+  const { hydrated, user, role, logout, dsas } = usePortal();
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   useEffect(() => {
@@ -191,20 +190,10 @@ export default function PortalLayout({
           <div className="topbar-right">
             {user ? (
               <>
-                <div className="role-switcher">
-                  <label htmlFor="portal-role-select">Role:</label>
-                  <select
-                    id="portal-role-select"
-                    value={role}
-                    onChange={(e) => {
-                      setRole(e.target.value as UserRole);
-                      router.push('/');
-                    }}
-                  >
-                    <option value="ADMIN">Admin</option>
-                    <option value="DSA">DSA Partner</option>
-                  </select>
-                </div>
+                <span className={`badge ${role === 'ADMIN' ? 'badge-approved' : 'badge-submitted'}`}>
+                  <ShieldCheck size={13} />
+                  {role === 'ADMIN' ? 'Admin' : 'DSA Partner'}
+                </span>
                 <button
                   type="button"
                   className="btn btn-outline btn-sm"

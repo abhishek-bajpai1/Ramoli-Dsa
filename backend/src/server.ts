@@ -1,0 +1,421 @@
+import path from 'path';
+import dotenv from 'dotenv';
+dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+
+import express from 'express';
+import cors from 'cors';
+import mongoose from 'mongoose';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import multer from 'multer';
+import AdmZip from 'adm-zip';
+import { UserModel } from './models/User';
+import { DsaModel, IDsa } from './models/Dsa';
+import { getNextSequence } from './models/Counter';
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+});
+
+function getXmlAttr(xml: string, tag: string, attr: string): string {
+  const tagMatch = xml.match(new RegExp(`<${tag}\\b[^>]*>`, 'i'));
+  if (!tagMatch) return '';
+  const attrMatch = tagMatch[0].match(new RegExp(`\\b${attr}="([^"]*)"`, 'i'));
+  return attrMatch ? attrMatch[1].trim() : '';
+}
+
+const app = express();
+const PORT = Number(process.env.PORT || 4000);
+const JWT_SECRET = process.env.JWT_SECRET || 'ramoli_dsa_local_dev_secret';
+const MONGODB_URI = process.env.MONGODB_URI || '';
+
+app.use(
+  cors({
+    origin: process.env.FRONTEND_ORIGIN || 'http://localhost:3000',
+    credentials: true,
+  })
+);
+app.use(express.json());
+
+function serializeDsa(doc: IDsa) {
+  return {
+    id: String(doc._id),
+    referenceNo: doc.referenceNo,
+    dsaCode: doc.dsaCode,
+    status: doc.status,
+    fullName: doc.fullName,
+    category: doc.category,
+    email: doc.email,
+    phone: doc.phone,
+    pan: doc.pan,
+    businessName: doc.businessName,
+    city: doc.city,
+    address: doc.address,
+    bankName: doc.bankName,
+    bankAccountNumber: doc.bankAccountNumber,
+    ifsc: doc.ifsc,
+    kycFileName: doc.kycFileName,
+    chequeFileName: doc.chequeFileName,
+    panEntityType: doc.panEntityType,
+    panVerifiedByAdmin: Boolean(doc.panVerifiedByAdmin),
+    aadhaarMasked: doc.aadhaarMasked,
+    aadhaarVerified: Boolean(doc.aadhaarVerified),
+    aadhaarName: doc.aadhaarName,
+    remarks: doc.remarks,
+    createdAt: doc.createdAt.toISOString(),
+    updatedAt: doc.updatedAt.toISOString(),
+  };
+}
+
+// ==================== HEALTH ====================
+app.get('/api/health', (_req, res) => {
+  const states: Record<number, string> = {
+    0: 'disconnected',
+    1: 'connected',
+    2: 'connecting',
+    3: 'disconnecting',
+  };
+  res.json({
+    ok: mongoose.connection.readyState === 1,
+    dbState: states[mongoose.connection.readyState] || 'unknown',
+  });
+});
+
+// ==================== AUTH ====================
+app.post('/api/auth/register', async (req, res) => {
+  try {
+    const { email, password, name, role } = req.body || {};
+    if (!email || !password || !name) {
+      res.status(400).json({ error: 'Name, email, and password are required.' });
+      return;
+    }
+    const normalized = String(email).trim().toLowerCase();
+    const existing = await UserModel.findOne({ email: normalized });
+    if (existing) {
+      res.status(409).json({ error: 'An account with this email already exists.' });
+      return;
+    }
+
+    const passwordHash = await bcrypt.hash(String(password), 10);
+    const userRole = role === 'ADMIN' ? 'ADMIN' : 'DSA';
+    const created = await UserModel.create({
+      email: normalized,
+      name: String(name).trim(),
+      passwordHash,
+      role: userRole,
+    });
+
+    const token = jwt.sign(
+      { sub: String(created._id), email: created.email, role: created.role },
+      JWT_SECRET,
+      { expiresIn: '7d' }
+    );
+
+    res.status(201).json({
+      token,
+      user: {
+        id: String(created._id),
+        email: created.email,
+        name: created.name,
+        role: created.role,
+      },
+    });
+  } catch (err) {
+    console.error('Register error:', err);
+    res.status(500).json({ error: 'Failed to create account.' });
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const { email, password } = req.body || {};
+    if (!email || !password) {
+      res.status(400).json({ error: 'Email and password are required.' });
+      return;
+    }
+
+    const normalized = String(email).trim().toLowerCase();
+    const user = await UserModel.findOne({ email: normalized });
+    if (!user) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    const valid = user.passwordHash
+      ? await bcrypt.compare(String(password), user.passwordHash)
+      : false;
+    if (!valid) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    const token = jwt.sign(
+      { sub: String(user._id), email: user.email, role: user.role },
+      JWT_SECRET,
+      { expiresIn: '7d' }
+    );
+
+    res.json({
+      token,
+      user: {
+        id: String(user._id),
+        email: user.email,
+        name: user.name,
+        role: user.role,
+      },
+    });
+  } catch (err) {
+    console.error('Login error:', err);
+    res.status(500).json({ error: 'Failed to sign in.' });
+  }
+});
+
+app.post('/api/auth/firebase-sync', async (req, res) => {
+  try {
+    const { firebaseUid, email, name, role } = req.body || {};
+    if (!firebaseUid || !email) {
+      res.status(400).json({ error: 'firebaseUid and email are required.' });
+      return;
+    }
+    const normalized = String(email).trim().toLowerCase();
+    let user = await UserModel.findOne({
+      $or: [{ firebaseUid: String(firebaseUid) }, { email: normalized }],
+    });
+
+    if (!user) {
+      user = await UserModel.create({
+        firebaseUid: String(firebaseUid),
+        email: normalized,
+        name: String(name || normalized.split('@')[0]).trim(),
+        role: role === 'ADMIN' ? 'ADMIN' : 'DSA',
+      });
+    } else {
+      if (!user.firebaseUid) user.firebaseUid = String(firebaseUid);
+      if (name && !user.name) user.name = String(name).trim();
+      await user.save();
+    }
+
+    res.json({
+      user: {
+        id: String(user._id),
+        email: user.email,
+        name: user.name,
+        role: user.role,
+      },
+    });
+  } catch (err) {
+    console.error('Firebase sync error:', err);
+    res.status(500).json({ error: 'Failed to sync Firebase user with MongoDB.' });
+  }
+});
+
+// ==================== DSAs ====================
+app.get('/api/dsas', async (_req, res) => {
+  try {
+    const list = await DsaModel.find().sort({ createdAt: -1 });
+    res.json(list.map(serializeDsa));
+  } catch (err) {
+    console.error('List DSAs error:', err);
+    res.status(500).json({ error: 'Failed to load DSA records.' });
+  }
+});
+
+app.get('/api/dsas/:id', async (req, res) => {
+  try {
+    const item = await DsaModel.findById(req.params.id);
+    if (!item) {
+      res.status(404).json({ error: 'DSA not found.' });
+      return;
+    }
+    res.json(serializeDsa(item));
+  } catch {
+    res.status(404).json({ error: 'DSA not found.' });
+  }
+});
+
+app.post('/api/dsas', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const year = new Date().getFullYear();
+    const refSeq = await getNextSequence(`dsa_ref_${year}`);
+    const referenceNo = `RML-APP-${year}-${String(refSeq).padStart(4, '0')}`;
+    const status = body.asDraft ? 'Draft' : 'Pending';
+
+    const created = await DsaModel.create({
+      referenceNo,
+      status,
+      fullName: body.fullName,
+      category: body.category || 'Individual',
+      email: body.email,
+      phone: body.phone || '',
+      pan: body.pan || '',
+      businessName: body.businessName || body.fullName,
+      city: body.city || '',
+      address: body.address,
+      bankName: body.bankName || '',
+      bankAccountNumber: body.bankAccountNumber,
+      ifsc: body.ifsc || '',
+      kycFileName: body.kycFileName,
+      chequeFileName: body.chequeFileName,
+      panEntityType: body.panEntityType,
+      panVerifiedByAdmin: false,
+      aadhaarMasked: body.aadhaarMasked,
+      aadhaarVerified: Boolean(body.aadhaarVerified),
+      aadhaarName: body.aadhaarName,
+    });
+
+    res.status(201).json(serializeDsa(created));
+  } catch (err) {
+    console.error('Create DSA error:', err);
+    res.status(400).json({ error: 'Failed to save DSA record.' });
+  }
+});
+
+app.patch('/api/dsas/:id/status', async (req, res) => {
+  try {
+    const { status, remarks } = req.body || {};
+    if (!['Draft', 'Pending', 'Active', 'Rejected'].includes(status)) {
+      res.status(400).json({ error: 'Invalid status value.' });
+      return;
+    }
+
+    const existing = await DsaModel.findById(req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'DSA not found.' });
+      return;
+    }
+
+    existing.status = status;
+    if (remarks !== undefined) existing.remarks = String(remarks);
+
+    if (status === 'Active' && !existing.dsaCode) {
+      const year = new Date().getFullYear();
+      const codeSeq = await getNextSequence(`dsa_code_${year}`);
+      existing.dsaCode = `RML-DSA-${year}-${String(codeSeq).padStart(4, '0')}`;
+    }
+
+    await existing.save();
+    res.json(serializeDsa(existing));
+  } catch (err) {
+    console.error('Update status error:', err);
+    res.status(500).json({ error: 'Failed to update DSA status.' });
+  }
+});
+
+// ==================== FREE KYC VERIFICATION (UIDAI OFFLINE XML & ADMIN PAN) ====================
+app.post('/api/kyc/verify-aadhaar-xml', upload.single('file'), (req, res) => {
+  try {
+    const file = req.file;
+    const shareCode = String(req.body?.shareCode || '').trim();
+    if (!file) {
+      res.status(400).json({ error: 'Please upload a UIDAI Offline e-KYC .zip or .xml file.' });
+      return;
+    }
+
+    let xmlContent = '';
+    const lowerName = file.originalname.toLowerCase();
+
+    if (lowerName.endsWith('.zip')) {
+      if (!shareCode) {
+        res.status(400).json({ error: 'Enter the 4-digit share code used when downloading the UIDAI ZIP.' });
+        return;
+      }
+      try {
+        const zip = new AdmZip(file.buffer);
+        const xmlEntry = zip.getEntries().find((e) => e.entryName.toLowerCase().endsWith('.xml'));
+        if (!xmlEntry) {
+          res.status(400).json({ error: 'No XML file found inside the uploaded ZIP archive.' });
+          return;
+        }
+        const extracted = zip.readFile(xmlEntry, shareCode);
+        if (!extracted) {
+          res.status(400).json({ error: 'Invalid share code or corrupted UIDAI ZIP file.' });
+          return;
+        }
+        xmlContent = extracted.toString('utf8');
+      } catch {
+        res.status(400).json({ error: 'Could not decrypt ZIP. Please verify your 4-digit share code.' });
+        return;
+      }
+    } else if (lowerName.endsWith('.xml')) {
+      xmlContent = file.buffer.toString('utf8');
+    } else {
+      res.status(400).json({ error: 'Only UIDAI Offline e-KYC .zip or .xml files are supported.' });
+      return;
+    }
+
+    if (!/<OfflinePaperlessKyc\b/i.test(xmlContent)) {
+      res.status(400).json({ error: 'File is not a valid UIDAI Offline Paperless e-KYC XML document.' });
+      return;
+    }
+
+    const referenceId = getXmlAttr(xmlContent, 'OfflinePaperlessKyc', 'referenceId');
+    const last4 = referenceId.slice(0, 4);
+    const maskedAadhaar = /^\d{4}$/.test(last4) ? `XXXX-XXXX-${last4}` : 'XXXX-XXXX-XXXX';
+    const name = getXmlAttr(xmlContent, 'Poi', 'name');
+    const dob = getXmlAttr(xmlContent, 'Poi', 'dob');
+    const gender = getXmlAttr(xmlContent, 'Poi', 'gender');
+    const house = getXmlAttr(xmlContent, 'Poa', 'house');
+    const street = getXmlAttr(xmlContent, 'Poa', 'street');
+    const loc = getXmlAttr(xmlContent, 'Poa', 'loc');
+    const vtc = getXmlAttr(xmlContent, 'Poa', 'vtc');
+    const dist = getXmlAttr(xmlContent, 'Poa', 'dist');
+    const state = getXmlAttr(xmlContent, 'Poa', 'state');
+    const pc = getXmlAttr(xmlContent, 'Poa', 'pc');
+    const hasDigitalSignature = /<Signature\b/i.test(xmlContent);
+
+    const address = [house, street, loc, vtc, dist, state, pc].filter(Boolean).join(', ');
+    const city = dist || vtc || '';
+
+    res.json({
+      verified: true,
+      maskedAadhaar,
+      name,
+      dob,
+      gender,
+      city,
+      address,
+      hasDigitalSignature,
+    });
+  } catch (err) {
+    console.error('Aadhaar XML verification error:', err);
+    res.status(500).json({ error: 'Failed to process UIDAI Offline XML file.' });
+  }
+});
+
+app.patch('/api/dsas/:id/verify-pan', async (req, res) => {
+  try {
+    const existing = await DsaModel.findById(req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'DSA not found.' });
+      return;
+    }
+    existing.panVerifiedByAdmin = Boolean(req.body?.verified ?? true);
+    await existing.save();
+    res.json(serializeDsa(existing));
+  } catch (err) {
+    console.error('Verify PAN error:', err);
+    res.status(500).json({ error: 'Failed to update PAN verification status.' });
+  }
+});
+
+async function start() {
+  if (!MONGODB_URI) {
+    console.error('Missing MONGODB_URI in backend/.env');
+    process.exit(1);
+  }
+
+  try {
+    await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 8000 });
+    console.log('Connected to MongoDB');
+  } catch (err) {
+    console.error('MongoDB connection failed:', err instanceof Error ? err.message : err);
+  }
+
+  app.listen(PORT, () => {
+    console.log(`Ramoli DSA backend running on http://localhost:${PORT}`);
+  });
+}
+
+start();

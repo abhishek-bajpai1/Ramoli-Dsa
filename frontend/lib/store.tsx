@@ -1,0 +1,401 @@
+import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import {
+  createUserWithEmailAndPassword,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+  updateProfile,
+} from 'firebase/auth';
+import { getFirebaseAuth, initFirebaseAnalytics } from './firebase';
+import { DsaMember, DsaStatus, UserRole } from './types';
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api';
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+}
+
+interface PortalContextValue {
+  hydrated: boolean;
+  loadingDsas: boolean;
+  apiError: string | null;
+  user: AuthUser | null;
+  role: UserRole;
+  setRole: (role: UserRole) => void;
+  login: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  loginWithGoogle: (selectedRole?: UserRole) => Promise<{ ok: boolean; error?: string }>;
+  signup: (
+    name: string,
+    email: string,
+    password: string,
+    role: UserRole
+  ) => Promise<{ ok: boolean; error?: string }>;
+  resetPassword: (email: string) => Promise<{ ok: boolean; error?: string }>;
+  logout: () => Promise<void>;
+  dsas: DsaMember[];
+  refreshDsas: () => Promise<void>;
+  saveDsa: (
+    data: Omit<DsaMember, 'id' | 'referenceNo' | 'status' | 'createdAt' | 'updatedAt'>,
+    asDraft: boolean
+  ) => Promise<{ ok: boolean; member?: DsaMember; error?: string }>;
+  updateStatus: (id: string, status: DsaStatus, remarks?: string) => Promise<void>;
+  markPanVerified: (id: string, verified: boolean) => Promise<void>;
+  verifyAadhaarXml: (
+    file: File,
+    shareCode: string
+  ) => Promise<{
+    ok: boolean;
+    error?: string;
+    data?: {
+      maskedAadhaar: string;
+      name: string;
+      dob: string;
+      city: string;
+      address: string;
+      hasDigitalSignature: boolean;
+    };
+  }>;
+}
+
+const PortalContext = createContext<PortalContextValue | null>(null);
+
+function friendlyFirebaseError(err: unknown): string {
+  const code = (err as { code?: string })?.code || '';
+  switch (code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Invalid email or password.';
+    case 'auth/email-already-in-use':
+      return 'An account with this email already exists.';
+    case 'auth/weak-password':
+      return 'Password should be at least 6 characters.';
+    case 'auth/operation-not-allowed':
+      return 'Enable Email/Password sign-in in Firebase Console → Authentication → Sign-in method.';
+    default:
+      return err instanceof Error ? err.message : 'Authentication failed.';
+  }
+}
+
+export function PortalProvider({ children }: { children: React.ReactNode }) {
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [token, setToken] = useState<string | null>(null);
+  const [role, setRoleState] = useState<UserRole>('ADMIN');
+  const [dsas, setDsas] = useState<DsaMember[]>([]);
+  const [hydrated, setHydrated] = useState(false);
+  const [loadingDsas, setLoadingDsas] = useState(false);
+  const [apiError, setApiError] = useState<string | null>(null);
+
+  const syncWithBackend = useCallback(
+    async (
+      firebaseUid: string,
+      email: string,
+      name: string,
+      preferredRole?: UserRole
+    ): Promise<AuthUser> => {
+      try {
+        const res = await fetch(`${API_BASE}/auth/firebase-sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ firebaseUid, email, name, role: preferredRole }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.user) return data.user;
+        }
+      } catch {
+        // Fallback to Firebase profile if backend is temporarily unreachable
+      }
+      return {
+        id: firebaseUid,
+        email,
+        name: name || email.split('@')[0],
+        role: preferredRole || 'DSA',
+      };
+    },
+    []
+  );
+
+  useEffect(() => {
+    initFirebaseAnalytics().catch(() => {});
+    const fbAuth = getFirebaseAuth();
+    if (!fbAuth) {
+      setHydrated(true);
+      return;
+    }
+
+    const unsubscribe = onAuthStateChanged(fbAuth, async (fbUser) => {
+      if (fbUser && fbUser.email) {
+        const idToken = await fbUser.getIdToken();
+        const synced = await syncWithBackend(
+          fbUser.uid,
+          fbUser.email,
+          fbUser.displayName || fbUser.email.split('@')[0]
+        );
+        setToken(idToken);
+        setUser(synced);
+        setRoleState(synced.role);
+      } else {
+        setToken(null);
+        setUser(null);
+        setDsas([]);
+      }
+      setHydrated(true);
+    });
+
+    return () => unsubscribe();
+  }, [syncWithBackend]);
+
+  const refreshDsas = useCallback(async () => {
+    setLoadingDsas(true);
+    setApiError(null);
+    try {
+      const res = await fetch(`${API_BASE}/dsas`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.error || 'Failed to load DSAs from backend');
+      }
+      const data: DsaMember[] = await res.json();
+      setDsas(data);
+    } catch (err) {
+      setApiError(err instanceof Error ? err.message : 'Unable to reach backend API');
+    } finally {
+      setLoadingDsas(false);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    if (hydrated && user) {
+      refreshDsas();
+    }
+  }, [hydrated, user, refreshDsas]);
+
+  const setRole = (nextRole: UserRole) => {
+    setRoleState(nextRole);
+    if (user) {
+      setUser({ ...user, role: nextRole });
+    }
+  };
+
+  const login = async (
+    email: string,
+    password: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const fbAuth = getFirebaseAuth();
+    if (!fbAuth) {
+      return { ok: false, error: 'Firebase Auth is not configured.' };
+    }
+    try {
+      const cred = await signInWithEmailAndPassword(fbAuth, email.trim(), password);
+      const idToken = await cred.user.getIdToken();
+      const synced = await syncWithBackend(
+        cred.user.uid,
+        cred.user.email || email.trim(),
+        cred.user.displayName || email.split('@')[0]
+      );
+      setToken(idToken);
+      setUser(synced);
+      setRoleState(synced.role);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: friendlyFirebaseError(err) };
+    }
+  };
+
+  const loginWithGoogle = async (
+    selectedRole?: UserRole
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const fbAuth = getFirebaseAuth();
+    if (!fbAuth) {
+      return { ok: false, error: 'Firebase Auth is not configured.' };
+    }
+    try {
+      const provider = new GoogleAuthProvider();
+      const cred = await signInWithPopup(fbAuth, provider);
+      const idToken = await cred.user.getIdToken();
+      const synced = await syncWithBackend(
+        cred.user.uid,
+        cred.user.email || '',
+        cred.user.displayName || (cred.user.email || 'user').split('@')[0],
+        selectedRole
+      );
+      setToken(idToken);
+      setUser(synced);
+      setRoleState(synced.role);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: friendlyFirebaseError(err) };
+    }
+  };
+
+  const signup = async (
+    name: string,
+    email: string,
+    password: string,
+    selectedRole: UserRole
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const fbAuth = getFirebaseAuth();
+    if (!fbAuth) {
+      return { ok: false, error: 'Firebase Auth is not configured.' };
+    }
+    try {
+      const cred = await createUserWithEmailAndPassword(fbAuth, email.trim(), password);
+      await updateProfile(cred.user, { displayName: name.trim() });
+      const idToken = await cred.user.getIdToken();
+      const synced = await syncWithBackend(
+        cred.user.uid,
+        cred.user.email || email.trim(),
+        name.trim(),
+        selectedRole
+      );
+      setToken(idToken);
+      setUser(synced);
+      setRoleState(synced.role);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: friendlyFirebaseError(err) };
+    }
+  };
+
+  const resetPassword = async (email: string): Promise<{ ok: boolean; error?: string }> => {
+    const fbAuth = getFirebaseAuth();
+    if (!fbAuth) {
+      return { ok: false, error: 'Firebase Auth is not configured.' };
+    }
+    try {
+      await sendPasswordResetEmail(fbAuth, email.trim());
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: friendlyFirebaseError(err) };
+    }
+  };
+
+  const logout = async () => {
+    const fbAuth = getFirebaseAuth();
+    if (fbAuth) {
+      await signOut(fbAuth);
+    }
+    setUser(null);
+    setToken(null);
+    setDsas([]);
+  };
+
+  const saveDsa = async (
+    data: Omit<DsaMember, 'id' | 'referenceNo' | 'status' | 'createdAt' | 'updatedAt'>,
+    asDraft: boolean
+  ): Promise<{ ok: boolean; member?: DsaMember; error?: string }> => {
+    try {
+      const res = await fetch(`${API_BASE}/dsas`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ ...data, asDraft }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { ok: false, error: body.error || 'Failed to save DSA record.' };
+      }
+      setDsas((prev) => [body, ...prev]);
+      return { ok: true, member: body };
+    } catch {
+      return { ok: false, error: 'Cannot connect to backend server.' };
+    }
+  };
+
+  const updateStatus = async (id: string, status: DsaStatus, remarks?: string) => {
+    try {
+      const res = await fetch(`${API_BASE}/dsas/${id}/status`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ status, remarks }),
+      });
+      if (!res.ok) return;
+      const updated: DsaMember = await res.json();
+      setDsas((prev) => prev.map((item) => (item.id === id ? updated : item)));
+    } catch {
+      setApiError('Failed to update DSA status.');
+    }
+  };
+
+  const markPanVerified = async (id: string, verified: boolean) => {
+    try {
+      const res = await fetch(`${API_BASE}/dsas/${id}/verify-pan`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ verified }),
+      });
+      if (!res.ok) return;
+      const updated: DsaMember = await res.json();
+      setDsas((prev) => prev.map((item) => (item.id === id ? updated : item)));
+    } catch {
+      setApiError('Failed to update PAN verification status.');
+    }
+  };
+
+  const verifyAadhaarXml = async (file: File, shareCode: string) => {
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('shareCode', shareCode);
+      const res = await fetch(`${API_BASE}/kyc/verify-aadhaar-xml`, {
+        method: 'POST',
+        body: formData,
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { ok: false, error: body.error || 'Failed to verify UIDAI Offline XML.' };
+      }
+      return { ok: true, data: body };
+    } catch {
+      return { ok: false, error: 'Cannot reach backend server for Aadhaar XML verification.' };
+    }
+  };
+
+  return (
+    <PortalContext.Provider
+      value={{
+        hydrated,
+        loadingDsas,
+        apiError,
+        user,
+        role,
+        setRole,
+        login,
+        loginWithGoogle,
+        signup,
+        resetPassword,
+        logout,
+        dsas,
+        refreshDsas,
+        saveDsa,
+        updateStatus,
+        markPanVerified,
+        verifyAadhaarXml,
+      }}
+    >
+      {children}
+    </PortalContext.Provider>
+  );
+}
+
+export function usePortal() {
+  const ctx = useContext(PortalContext);
+  if (!ctx) throw new Error('usePortal must be used inside PortalProvider');
+  return ctx;
+}

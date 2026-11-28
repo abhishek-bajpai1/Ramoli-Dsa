@@ -1,14 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/router';
-import { AlertCircle, LogIn, UserPlus, CheckCircle2 } from 'lucide-react';
+import { AlertCircle, LogIn, UserPlus, CheckCircle2, ShieldCheck, Users } from 'lucide-react';
 import NativeModal from '@/components/NativeModal';
 import { usePortal } from '@/lib/store';
+import { UserRole } from '@/lib/types';
 
 export default function LoginPage() {
   const router = useRouter();
   const { hydrated, user, login, loginWithGoogle, signup, resetPassword } = usePortal();
 
+  const [portal, setPortal] = useState<UserRole>('DSA');
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -34,8 +36,10 @@ export default function LoginPage() {
     setError('');
     setSubmitting(true);
     const result =
-      mode === 'signin'
-        ? await login(email, password)
+      portal === 'ADMIN'
+        ? await login(email, password, 'ADMIN')
+        : mode === 'signin'
+        ? await login(email, password, 'DSA')
         : await signup(name, email, password);
     setSubmitting(false);
 
@@ -75,37 +79,73 @@ export default function LoginPage() {
           </div>
         </div>
 
-        <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.25rem' }}>
+        {/* Portal Switcher: DSA Partner vs Admin Login */}
+        <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.85rem' }}>
           <button
             type="button"
-            className={mode === 'signin' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
+            className={portal === 'DSA' ? 'btn btn-teal btn-sm' : 'btn btn-outline btn-sm'}
             style={{ flex: 1 }}
             onClick={() => {
+              setPortal('DSA');
+              setError('');
+            }}
+          >
+            <Users size={14} /> DSA Partner
+          </button>
+          <button
+            type="button"
+            className={portal === 'ADMIN' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
+            style={{ flex: 1 }}
+            onClick={() => {
+              setPortal('ADMIN');
               setMode('signin');
               setError('');
             }}
           >
-            Sign In
-          </button>
-          <button
-            type="button"
-            className={mode === 'signup' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
-            style={{ flex: 1 }}
-            onClick={() => {
-              setMode('signup');
-              setError('');
-            }}
-          >
-            Create Account
+            <ShieldCheck size={14} /> Admin Login
           </button>
         </div>
 
+        {/* Sign In / Create Account sub-tabs (DSA Partner only) */}
+        {portal === 'DSA' && (
+          <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1.1rem' }}>
+            <button
+              type="button"
+              className={mode === 'signin' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
+              style={{ flex: 1 }}
+              onClick={() => {
+                setMode('signin');
+                setError('');
+              }}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              className={mode === 'signup' ? 'btn btn-primary btn-sm' : 'btn btn-outline btn-sm'}
+              style={{ flex: 1 }}
+              onClick={() => {
+                setMode('signup');
+                setError('');
+              }}
+            >
+              Create Account
+            </button>
+          </div>
+        )}
+
         <h1 style={{ margin: '0 0 0.25rem', fontSize: '1.3rem', color: 'var(--text-primary)' }}>
-          {mode === 'signin' ? 'Sign in to your account' : 'Create a new account'}
+          {portal === 'ADMIN'
+            ? 'Admin Portal Sign In'
+            : mode === 'signin'
+            ? 'DSA Partner Sign In'
+            : 'Create DSA Partner Account'}
         </h1>
         <p className="muted" style={{ margin: '0 0 1.25rem', fontSize: '0.85rem' }}>
-          {mode === 'signin'
-            ? 'Authenticate with your Ramoli Finance account.'
+          {portal === 'ADMIN'
+            ? 'Sign in with an authorized Admin account to manage the DSA network.'
+            : mode === 'signin'
+            ? 'Sign in to view your DSA status and unique DSA code.'
             : 'Create a DSA Partner account to register and track your onboarding status.'}
         </p>
 
@@ -117,7 +157,7 @@ export default function LoginPage() {
         )}
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-          {mode === 'signup' && (
+          {portal === 'DSA' && mode === 'signup' && (
             <div className="field">
               <label htmlFor="fullname">
                 Full Name <span className="req">*</span>
@@ -137,7 +177,8 @@ export default function LoginPage() {
 
           <div className="field">
             <label htmlFor="email">
-              Email Address <span className="req">*</span>
+              {portal === 'ADMIN' ? 'Admin Email Address' : 'Email Address'}{' '}
+              <span className="req">*</span>
             </label>
             <input
               id="email"
@@ -161,7 +202,7 @@ export default function LoginPage() {
               <label htmlFor="current-password">
                 Password <span className="req">*</span>
               </label>
-              {mode === 'signin' && (
+              {(portal === 'ADMIN' || mode === 'signin') && (
                 <button
                   type="button"
                   style={{
@@ -176,6 +217,7 @@ export default function LoginPage() {
                   onClick={() => {
                     setResetEmail(email);
                     setResetSent(false);
+                    setResetError('');
                     setForgotOpen(true);
                   }}
                 >
@@ -188,7 +230,7 @@ export default function LoginPage() {
                 id="current-password"
                 name="password"
                 type={showPassword ? 'text' : 'password'}
-                autoComplete={mode === 'signin' ? 'current-password' : 'new-password'}
+                autoComplete={portal === 'DSA' && mode === 'signup' ? 'new-password' : 'current-password'}
                 enterKeyHint="done"
                 minLength={6}
                 value={password}
@@ -217,7 +259,11 @@ export default function LoginPage() {
             style={{ width: '100%', minHeight: 44 }}
             disabled={submitting}
           >
-            {mode === 'signin' ? (
+            {portal === 'ADMIN' ? (
+              <>
+                <ShieldCheck size={16} /> {submitting ? 'Signing In...' : 'Sign In as Admin'}
+              </>
+            ) : mode === 'signin' ? (
               <>
                 <LogIn size={16} /> {submitting ? 'Signing In...' : 'Sign In'}
               </>
@@ -252,7 +298,7 @@ export default function LoginPage() {
           onClick={async () => {
             setError('');
             setSubmitting(true);
-            const res = await loginWithGoogle();
+            const res = await loginWithGoogle(portal);
             setSubmitting(false);
             if (!res.ok) {
               setError(res.error || 'Google sign-in failed.');
@@ -261,15 +307,17 @@ export default function LoginPage() {
             router.push('/');
           }}
         >
-          Continue with Google
+          {portal === 'ADMIN' ? 'Continue with Google (Admin)' : 'Continue with Google'}
         </button>
 
-        <p style={{ textAlign: 'center', fontSize: '0.85rem', margin: '1.25rem 0 0', color: 'var(--text-secondary)' }}>
-          Submitting a DSA application directly?{' '}
-          <Link href="/register" style={{ color: 'var(--brand-teal)', fontWeight: 600 }}>
-            Open DSA Registration
-          </Link>
-        </p>
+        {portal === 'DSA' && (
+          <p style={{ textAlign: 'center', fontSize: '0.85rem', margin: '1.25rem 0 0', color: 'var(--text-secondary)' }}>
+            Submitting a DSA application directly?{' '}
+            <Link href="/register" style={{ color: 'var(--brand-teal)', fontWeight: 600 }}>
+              Open DSA Registration
+            </Link>
+          </p>
+        )}
       </main>
 
       <NativeModal

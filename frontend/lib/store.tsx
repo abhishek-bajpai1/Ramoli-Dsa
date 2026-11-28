@@ -27,8 +27,12 @@ interface PortalContextValue {
   apiError: string | null;
   user: AuthUser | null;
   role: UserRole;
-  login: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
-  loginWithGoogle: () => Promise<{ ok: boolean; error?: string }>;
+  login: (
+    email: string,
+    password: string,
+    expectedRole?: UserRole
+  ) => Promise<{ ok: boolean; error?: string }>;
+  loginWithGoogle: (expectedRole?: UserRole) => Promise<{ ok: boolean; error?: string }>;
   signup: (
     name: string,
     email: string,
@@ -181,7 +185,8 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
   const login = async (
     email: string,
-    password: string
+    password: string,
+    expectedRole?: UserRole
   ): Promise<{ ok: boolean; error?: string }> => {
     const fbAuth = getFirebaseAuth();
     if (!fbAuth) {
@@ -195,6 +200,13 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         cred.user.email || email.trim(),
         cred.user.displayName || email.split('@')[0]
       );
+      if (expectedRole === 'ADMIN' && synced.role !== 'ADMIN') {
+        await signOut(fbAuth);
+        return {
+          ok: false,
+          error: 'This account does not have Admin access. Please sign in under DSA Partner.',
+        };
+      }
       setToken(idToken);
       setUser(synced);
       setRoleState(synced.role);
@@ -204,7 +216,9 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const loginWithGoogle = async (): Promise<{ ok: boolean; error?: string }> => {
+  const loginWithGoogle = async (
+    expectedRole?: UserRole
+  ): Promise<{ ok: boolean; error?: string }> => {
     const fbAuth = getFirebaseAuth();
     if (!fbAuth) {
       return { ok: false, error: 'Firebase Auth is not configured.' };
@@ -218,6 +232,13 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         cred.user.email || '',
         cred.user.displayName || (cred.user.email || 'user').split('@')[0]
       );
+      if (expectedRole === 'ADMIN' && synced.role !== 'ADMIN') {
+        await signOut(fbAuth);
+        return {
+          ok: false,
+          error: 'This Google account is not an Admin. Please sign in under DSA Partner.',
+        };
+      }
       setToken(idToken);
       setUser(synced);
       setRoleState(synced.role);

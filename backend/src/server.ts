@@ -30,13 +30,54 @@ const PORT = Number(process.env.PORT || 4000);
 const JWT_SECRET = process.env.JWT_SECRET || 'ramoli_dsa_local_dev_secret';
 const MONGODB_URI = process.env.MONGODB_URI || '';
 
+const allowedOrigins = (process.env.FRONTEND_ORIGIN || 'http://localhost:3000')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
 app.use(
   cors({
-    origin: process.env.FRONTEND_ORIGIN || 'http://localhost:3000',
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.includes('*') || allowedOrigins.includes(origin)) {
+        callback(null, true);
+        return;
+      }
+      callback(null, false);
+    },
     credentials: true,
   })
 );
 app.use(express.json());
+
+let dbConnectPromise: Promise<typeof mongoose> | null = null;
+async function connectDb() {
+  if (mongoose.connection.readyState === 1) return mongoose;
+  if (!MONGODB_URI) {
+    throw new Error('Missing MONGODB_URI environment variable');
+  }
+  if (!dbConnectPromise) {
+    dbConnectPromise = mongoose
+      .connect(MONGODB_URI, { serverSelectionTimeoutMS: 8000 })
+      .catch((err) => {
+        dbConnectPromise = null;
+        throw err;
+      });
+  }
+  return dbConnectPromise;
+}
+
+app.use(async (_req, res, next) => {
+  try {
+    await connectDb();
+    next();
+  } catch (err) {
+    console.error('MongoDB connection failed:', err instanceof Error ? err.message : err);
+    res.status(503).json({
+      ok: false,
+      error: 'Database connection unavailable',
+    });
+  }
+});
 
 function serializeDsa(doc: IDsa) {
   return {
@@ -400,22 +441,17 @@ app.patch('/api/dsas/:id/verify-pan', async (req, res) => {
   }
 });
 
-async function start() {
-  if (!MONGODB_URI) {
-    console.error('Missing MONGODB_URI in backend/.env');
-    process.exit(1);
-  }
-
-  try {
-    await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 8000 });
-    console.log('Connected to MongoDB');
-  } catch (err) {
-    console.error('MongoDB connection failed:', err instanceof Error ? err.message : err);
-  }
-
-  app.listen(PORT, () => {
-    console.log(`Ramoli DSA backend running on http://localhost:${PORT}`);
-  });
+if (!process.env.VERCEL) {
+  connectDb()
+    .then(() => console.log('Connected to MongoDB'))
+    .catch((err) =>
+      console.error('MongoDB connection failed:', err instanceof Error ? err.message : err)
+    )
+    .finally(() => {
+      app.listen(PORT, () => {
+        console.log(`Ramoli DSA backend running on http://localhost:${PORT}`);
+      });
+    });
 }
 
-start();
+export default app;

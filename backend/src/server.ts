@@ -52,6 +52,9 @@ app.use(express.json());
 let dbConnectPromise: Promise<typeof mongoose> | null = null;
 async function connectDb() {
   if (mongoose.connection.readyState === 1) return mongoose;
+  if (mongoose.connection.readyState === 0 || mongoose.connection.readyState === 3) {
+    dbConnectPromise = null;
+  }
   if (!MONGODB_URI) {
     throw new Error('Missing MONGODB_URI environment variable');
   }

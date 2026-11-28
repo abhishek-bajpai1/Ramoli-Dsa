@@ -7,7 +7,7 @@ import { DsaCategory, validatePanForCategory } from '@/lib/types';
 
 export default function RegisterPage() {
   const router = useRouter();
-  const { user, role, saveDsa } = usePortal();
+  const { user, role, saveDsa, uploadDocument } = usePortal();
 
   const [fullName, setFullName] = useState('');
   const [category, setCategory] = useState<DsaCategory>('Individual');
@@ -21,7 +21,10 @@ export default function RegisterPage() {
   const [bankAccountNumber, setBankAccountNumber] = useState('');
   const [ifsc, setIfsc] = useState('');
   const [kycFileName, setKycFileName] = useState('');
+  const [kycDocId, setKycDocId] = useState('');
   const [chequeFileName, setChequeFileName] = useState('');
+  const [chequeDocId, setChequeDocId] = useState('');
+  const [uploadingDoc, setUploadingDoc] = useState<'PAN' | 'CHEQUE' | null>(null);
 
   const [submitError, setSubmitError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -36,6 +39,28 @@ export default function RegisterPage() {
   }, [user, role, email, fullName]);
 
   const panCheck = validatePanForCategory(pan, category);
+
+  const handleDocUpload = async (
+    file: File | undefined,
+    docType: 'PAN' | 'CHEQUE'
+  ) => {
+    if (!file) return;
+    setSubmitError('');
+    setUploadingDoc(docType);
+    const res = await uploadDocument(file, docType);
+    setUploadingDoc(null);
+    if (!res.ok || !res.id) {
+      setSubmitError(res.error || 'Failed to upload document.');
+      return;
+    }
+    if (docType === 'PAN') {
+      setKycFileName(res.fileName || file.name);
+      setKycDocId(res.id);
+    } else {
+      setChequeFileName(res.fileName || file.name);
+      setChequeDocId(res.id);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent, asDraft: boolean) => {
     e.preventDefault();
@@ -55,7 +80,9 @@ export default function RegisterPage() {
         bankAccountNumber,
         ifsc: ifsc.toUpperCase(),
         kycFileName: kycFileName || undefined,
+        kycDocId: kycDocId || undefined,
         chequeFileName: chequeFileName || undefined,
+        chequeDocId: chequeDocId || undefined,
         panEntityType: panCheck.valid ? panCheck.entityType : undefined,
       },
       asDraft
@@ -313,25 +340,35 @@ export default function RegisterPage() {
           </div>
 
           <div className="field">
-            <label>Documents (Optional)</label>
-            <span className="field-hint">PAN proof &amp; cancelled cheque (PDF/JPG/PNG).</span>
+            <label>Documents (Optional — PDF, JPG, PNG up to 3.5 MB)</label>
+            <span className="field-hint">Files are uploaded securely so Admin can preview them.</span>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer' }}>
-                <Upload size={14} /> {kycFileName || 'Upload PAN'}
+                <Upload size={14} />{' '}
+                {uploadingDoc === 'PAN'
+                  ? 'Uploading PAN...'
+                  : kycDocId
+                  ? `✓ ${kycFileName}`
+                  : 'Upload PAN Proof'}
                 <input
                   type="file"
                   accept=".pdf,.jpg,.jpeg,.png"
                   style={{ display: 'none' }}
-                  onChange={(e) => setKycFileName(e.target.files?.[0]?.name || '')}
+                  onChange={(e) => handleDocUpload(e.target.files?.[0], 'PAN')}
                 />
               </label>
               <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer' }}>
-                <Upload size={14} /> {chequeFileName || 'Upload Cheque'}
+                <Upload size={14} />{' '}
+                {uploadingDoc === 'CHEQUE'
+                  ? 'Uploading Cheque...'
+                  : chequeDocId
+                  ? `✓ ${chequeFileName}`
+                  : 'Upload Cheque'}
                 <input
                   type="file"
                   accept=".pdf,.jpg,.jpeg,.png"
                   style={{ display: 'none' }}
-                  onChange={(e) => setChequeFileName(e.target.files?.[0]?.name || '')}
+                  onChange={(e) => handleDocUpload(e.target.files?.[0], 'CHEQUE')}
                 />
               </label>
             </div>

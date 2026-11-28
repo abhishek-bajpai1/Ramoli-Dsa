@@ -9,13 +9,15 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import multer from 'multer';
 import AdmZip from 'adm-zip';
-import { UserModel } from './models/User';
+import { UserModel, IUser } from './models/User';
 import { DsaModel, IDsa } from './models/Dsa';
 import { getNextSequence } from './models/Counter';
+import { DocumentFileModel } from './models/DocumentFile';
+import { verifyFirebaseIdToken, VerifiedFirebaseUser } from './lib/verifyFirebaseToken';
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 5 * 1024 * 1024 },
+  limits: { fileSize: 3.5 * 1024 * 1024 }, // 3.5 MB (safe under Vercel 4.5 MB limit)
 });
 
 function getXmlAttr(xml: string, tag: string, attr: string): string {
@@ -29,6 +31,11 @@ const app = express();
 const PORT = Number(process.env.PORT || 4000);
 const JWT_SECRET = process.env.JWT_SECRET || 'ramoli_dsa_local_dev_secret';
 const MONGODB_URI = process.env.MONGODB_URI || '';
+
+const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
+  .split(',')
+  .map((e) => e.trim().toLowerCase())
+  .filter(Boolean);
 
 const allowedOrigins = (process.env.FRONTEND_ORIGIN || 'http://localhost:3000')
   .split(',')
@@ -82,6 +89,30 @@ app.use(async (_req, res, next) => {
   }
 });
 
+// ==================== CRYPTOGRAPHIC FIREBASE AUTH ====================
+async function verifyBearerToken(req: express.Request): Promise<VerifiedFirebaseUser | null> {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  if (!token) return null;
+  try {
+    return await verifyFirebaseIdToken(token);
+  } catch {
+    return null;
+  }
+}
+
+async function resolveAuthUser(
+  req: express.Request
+): Promise<{ firebaseUser: VerifiedFirebaseUser; dbUser: IUser | null } | null> {
+  const firebaseUser = await verifyBearerToken(req);
+  if (!firebaseUser) return null;
+  const dbUser = await UserModel.findOne({
+    $or: [{ firebaseUid: firebaseUser.uid }, { email: firebaseUser.email }],
+  });
+  return { firebaseUser, dbUser };
+}
+
 function serializeDsa(doc: IDsa) {
   return {
     id: String(doc._id),
@@ -100,7 +131,9 @@ function serializeDsa(doc: IDsa) {
     bankAccountNumber: doc.bankAccountNumber,
     ifsc: doc.ifsc,
     kycFileName: doc.kycFileName,
+    kycDocId: doc.kycDocId,
     chequeFileName: doc.chequeFileName,
+    chequeDocId: doc.chequeDocId,
     panEntityType: doc.panEntityType,
     panVerifiedByAdmin: Boolean(doc.panVerifiedByAdmin),
     aadhaarMasked: doc.aadhaarMasked,
@@ -129,7 +162,7 @@ app.get('/api/health', (_req, res) => {
 // ==================== AUTH ====================
 app.post('/api/auth/register', async (req, res) => {
   try {
-    const { email, password, name, role } = req.body || {};
+    const { email, password, name } = req.body || {};
     if (!email || !password || !name) {
       res.status(400).json({ error: 'Name, email, and password are required.' });
       return;
@@ -142,7 +175,7 @@ app.post('/api/auth/register', async (req, res) => {
     }
 
     const passwordHash = await bcrypt.hash(String(password), 10);
-    const userRole = role === 'ADMIN' ? 'ADMIN' : 'DSA';
+    const userRole = ADMIN_EMAILS.includes(normalized) ? 'ADMIN' : 'DSA';
     const created = await UserModel.create({
       email: normalized,
       name: String(name).trim(),
@@ -215,42 +248,34 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
-const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
-  .split(',')
-  .map((e) => e.trim().toLowerCase())
-  .filter(Boolean);
-
-async function getRequestUser(req: express.Request) {
-  const headerEmail = String(req.headers['x-user-email'] || '')
-    .trim()
-    .toLowerCase();
-  if (!headerEmail) return null;
-  return UserModel.findOne({ email: headerEmail });
-}
-
+// Cryptographically verifies Firebase ID token before syncing user to MongoDB
 app.post('/api/auth/firebase-sync', async (req, res) => {
   try {
-    const { firebaseUid, email, name } = req.body || {};
-    if (!firebaseUid || !email) {
-      res.status(400).json({ error: 'firebaseUid and email are required.' });
+    const firebaseUser = await verifyBearerToken(req);
+    if (!firebaseUser) {
+      res.status(401).json({ error: 'Valid Firebase ID token is required.' });
       return;
     }
-    const normalized = String(email).trim().toLowerCase();
+
+    const normalized = firebaseUser.email;
+    const displayName =
+      String(req.body?.name || firebaseUser.name || normalized.split('@')[0]).trim();
     const isConfiguredAdmin = ADMIN_EMAILS.includes(normalized);
+
     let user = await UserModel.findOne({
-      $or: [{ firebaseUid: String(firebaseUid) }, { email: normalized }],
+      $or: [{ firebaseUid: firebaseUser.uid }, { email: normalized }],
     });
 
     if (!user) {
       user = await UserModel.create({
-        firebaseUid: String(firebaseUid),
+        firebaseUid: firebaseUser.uid,
         email: normalized,
-        name: String(name || normalized.split('@')[0]).trim(),
+        name: displayName,
         role: isConfiguredAdmin ? 'ADMIN' : 'DSA',
       });
     } else {
-      if (!user.firebaseUid) user.firebaseUid = String(firebaseUid);
-      if (name && !user.name) user.name = String(name).trim();
+      if (!user.firebaseUid) user.firebaseUid = firebaseUser.uid;
+      if (displayName && !user.name) user.name = displayName;
       if (isConfiguredAdmin && user.role !== 'ADMIN') user.role = 'ADMIN';
       await user.save();
     }
@@ -269,15 +294,78 @@ app.post('/api/auth/firebase-sync', async (req, res) => {
   }
 });
 
-// ==================== DSAs ====================
+// ==================== REAL DOCUMENT STORAGE (PDF / JPG / PNG) ====================
+app.post('/api/documents/upload', upload.single('file'), async (req, res) => {
+  try {
+    const file = req.file;
+    if (!file) {
+      res.status(400).json({ error: 'No file uploaded.' });
+      return;
+    }
+    const allowedMimes = ['application/pdf', 'image/jpeg', 'image/png'];
+    if (!allowedMimes.includes(file.mimetype)) {
+      res.status(400).json({ error: 'Only PDF, JPG, and PNG files are allowed.' });
+      return;
+    }
+
+    const firebaseUser = await verifyBearerToken(req);
+    const rawDocType = String(req.body?.docType || 'OTHER').toUpperCase();
+    const docType = rawDocType === 'PAN' || rawDocType === 'CHEQUE' ? rawDocType : 'OTHER';
+
+    const saved = await DocumentFileModel.create({
+      fileName: file.originalname,
+      mimeType: file.mimetype,
+      sizeKb: Math.max(1, Math.round(file.size / 1024)),
+      docType,
+      uploadedByEmail: firebaseUser?.email,
+      data: file.buffer,
+    });
+
+    res.status(201).json({
+      id: String(saved._id),
+      fileName: saved.fileName,
+      mimeType: saved.mimeType,
+      sizeKb: saved.sizeKb,
+    });
+  } catch (err) {
+    console.error('Document upload error:', err);
+    res.status(500).json({ error: 'Failed to upload document.' });
+  }
+});
+
+app.get('/api/documents/:id', async (req, res) => {
+  try {
+    const doc = await DocumentFileModel.findById(req.params.id);
+    if (!doc) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+    res.setHeader('Content-Type', doc.mimeType);
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${doc.fileName.replace(/["\r\n]/g, '')}"`
+    );
+    res.send(doc.data);
+  } catch {
+    res.status(404).json({ error: 'Document not found.' });
+  }
+});
+
+// ==================== DSAs (PROTECTED BY FIREBASE JWT) ====================
 app.get('/api/dsas', async (req, res) => {
   try {
-    const caller = await getRequestUser(req);
-    if (caller && caller.role !== 'ADMIN') {
-      const own = await DsaModel.find({ email: caller.email }).sort({ createdAt: -1 });
+    const auth = await resolveAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    if (!auth.dbUser || auth.dbUser.role !== 'ADMIN') {
+      const own = await DsaModel.find({ email: auth.firebaseUser.email }).sort({ createdAt: -1 });
       res.json(own.map(serializeDsa));
       return;
     }
+
     const list = await DsaModel.find().sort({ createdAt: -1 });
     res.json(list.map(serializeDsa));
   } catch (err) {
@@ -288,11 +376,24 @@ app.get('/api/dsas', async (req, res) => {
 
 app.get('/api/dsas/:id', async (req, res) => {
   try {
+    const auth = await resolveAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
     const item = await DsaModel.findById(req.params.id);
     if (!item) {
       res.status(404).json({ error: 'DSA not found.' });
       return;
     }
+
+    const isAdmin = auth.dbUser?.role === 'ADMIN';
+    if (!isAdmin && item.email.toLowerCase() !== auth.firebaseUser.email) {
+      res.status(403).json({ error: 'Access denied.' });
+      return;
+    }
+
     res.json(serializeDsa(item));
   } catch {
     res.status(404).json({ error: 'DSA not found.' });
@@ -322,7 +423,9 @@ app.post('/api/dsas', async (req, res) => {
       bankAccountNumber: body.bankAccountNumber,
       ifsc: body.ifsc || '',
       kycFileName: body.kycFileName,
+      kycDocId: body.kycDocId,
       chequeFileName: body.chequeFileName,
+      chequeDocId: body.chequeDocId,
       panEntityType: body.panEntityType,
       panVerifiedByAdmin: false,
       aadhaarMasked: body.aadhaarMasked,
@@ -339,11 +442,16 @@ app.post('/api/dsas', async (req, res) => {
 
 app.patch('/api/dsas/:id/status', async (req, res) => {
   try {
-    const caller = await getRequestUser(req);
-    if (!caller || caller.role !== 'ADMIN') {
+    const auth = await resolveAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (auth.dbUser?.role !== 'ADMIN') {
       res.status(403).json({ error: 'Admin access required to update DSA status.' });
       return;
     }
+
     const { status, remarks } = req.body || {};
     if (!['Draft', 'Pending', 'Active', 'Rejected'].includes(status)) {
       res.status(400).json({ error: 'Invalid status value.' });
@@ -373,7 +481,7 @@ app.patch('/api/dsas/:id/status', async (req, res) => {
   }
 });
 
-// ==================== FREE KYC VERIFICATION (UIDAI OFFLINE XML & ADMIN PAN) ====================
+// ==================== FREE KYC VERIFICATION ====================
 app.post('/api/kyc/verify-aadhaar-xml', upload.single('file'), (req, res) => {
   try {
     const file = req.file;
@@ -456,11 +564,16 @@ app.post('/api/kyc/verify-aadhaar-xml', upload.single('file'), (req, res) => {
 
 app.patch('/api/dsas/:id/verify-pan', async (req, res) => {
   try {
-    const caller = await getRequestUser(req);
-    if (!caller || caller.role !== 'ADMIN') {
+    const auth = await resolveAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (auth.dbUser?.role !== 'ADMIN') {
       res.status(403).json({ error: 'Admin access required to verify PAN.' });
       return;
     }
+
     const existing = await DsaModel.findById(req.params.id);
     if (!existing) {
       res.status(404).json({ error: 'DSA not found.' });

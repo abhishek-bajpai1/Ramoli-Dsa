@@ -17,7 +17,7 @@ import { maskAccountNumber, maskPan, statusBadgeClass, validatePanForCategory } 
 export default function DsaDetailPage() {
   const router = useRouter();
   const { id } = router.query;
-  const { user, role, dsas, updateStatus, markPanVerified } = usePortal();
+  const { user, role, dsas, updateStatus, markPanVerified, getDocumentUrl } = usePortal();
 
   const dsa = dsas.find((d) => d.id === id);
   const [rejectOpen, setRejectOpen] = useState(false);
@@ -114,11 +114,33 @@ export default function DsaDetailPage() {
             <div><strong>IFSC Code:</strong> <span className="mono">{dsa.ifsc}</span></div>
             <div>
               <strong>Documents:</strong>{' '}
-              {dsa.kycFileName || dsa.chequeFileName ? (
-                <span>
-                  <FileText size={13} style={{ verticalAlign: 'middle', marginRight: 4 }} />
-                  {[dsa.kycFileName, dsa.chequeFileName].filter(Boolean).join(', ')}
-                </span>
+              {dsa.kycDocId || dsa.chequeDocId || dsa.kycFileName || dsa.chequeFileName ? (
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.35rem' }}>
+                  {dsa.kycDocId ? (
+                    <a
+                      href={getDocumentUrl(dsa.kycDocId)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn btn-outline btn-sm"
+                    >
+                      <FileText size={13} /> View PAN ({dsa.kycFileName || 'File'}) <ExternalLink size={12} />
+                    </a>
+                  ) : dsa.kycFileName ? (
+                    <span className="muted">{dsa.kycFileName} (name only)</span>
+                  ) : null}
+                  {dsa.chequeDocId ? (
+                    <a
+                      href={getDocumentUrl(dsa.chequeDocId)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="btn btn-outline btn-sm"
+                    >
+                      <FileText size={13} /> View Cheque ({dsa.chequeFileName || 'File'}) <ExternalLink size={12} />
+                    </a>
+                  ) : dsa.chequeFileName ? (
+                    <span className="muted">{dsa.chequeFileName} (name only)</span>
+                  ) : null}
+                </div>
               ) : (
                 'None uploaded'
               )}

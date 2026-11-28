@@ -48,6 +48,11 @@ interface PortalContextValue {
   ) => Promise<{ ok: boolean; member?: DsaMember; error?: string }>;
   updateStatus: (id: string, status: DsaStatus, remarks?: string) => Promise<void>;
   markPanVerified: (id: string, verified: boolean) => Promise<void>;
+  uploadDocument: (
+    file: File,
+    docType: 'PAN' | 'CHEQUE' | 'OTHER'
+  ) => Promise<{ ok: boolean; id?: string; fileName?: string; error?: string }>;
+  getDocumentUrl: (docId: string) => string;
   verifyAadhaarXml: (
     file: File,
     shareCode: string
@@ -95,12 +100,20 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   const [apiError, setApiError] = useState<string | null>(null);
 
   const syncWithBackend = useCallback(
-    async (firebaseUid: string, email: string, name: string): Promise<AuthUser> => {
+    async (
+      idToken: string,
+      firebaseUid: string,
+      email: string,
+      name: string
+    ): Promise<AuthUser> => {
       try {
         const res = await fetch(`${API_BASE}/auth/firebase-sync`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ firebaseUid, email, name }),
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ name }),
         });
         if (res.ok) {
           const data = await res.json();
@@ -131,6 +144,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       if (fbUser && fbUser.email) {
         const idToken = await fbUser.getIdToken();
         const synced = await syncWithBackend(
+          idToken,
           fbUser.uid,
           fbUser.email,
           fbUser.displayName || fbUser.email.split('@')[0]
@@ -149,21 +163,19 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     return () => unsubscribe();
   }, [syncWithBackend]);
 
-  const authHeaders = useCallback((): Record<string, string> => {
-    const headers: Record<string, string> = {};
-    if (token) headers.Authorization = `Bearer ${token}`;
-    if (user?.email) headers['x-user-email'] = user.email;
-    return headers;
-  }, [token, user?.email]);
+  const getFreshAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
+    const fbAuth = getFirebaseAuth();
+    const freshToken = fbAuth?.currentUser ? await fbAuth.currentUser.getIdToken() : token;
+    return freshToken ? { Authorization: `Bearer ${freshToken}` } : {};
+  }, [token]);
 
   const refreshDsas = useCallback(async () => {
     if (!user?.email) return;
     setLoadingDsas(true);
     setApiError(null);
     try {
-      const res = await fetch(`${API_BASE}/dsas`, {
-        headers: authHeaders(),
-      });
+      const headers = await getFreshAuthHeaders();
+      const res = await fetch(`${API_BASE}/dsas`, { headers });
       if (!res.ok) {
         const errBody = await res.json().catch(() => ({}));
         throw new Error(errBody.error || 'Failed to load DSAs from backend');
@@ -175,7 +187,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     } finally {
       setLoadingDsas(false);
     }
-  }, [authHeaders, user?.email]);
+  }, [getFreshAuthHeaders, user?.email]);
 
   useEffect(() => {
     if (hydrated && user) {
@@ -196,6 +208,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       const cred = await signInWithEmailAndPassword(fbAuth, email.trim(), password);
       const idToken = await cred.user.getIdToken();
       const synced = await syncWithBackend(
+        idToken,
         cred.user.uid,
         cred.user.email || email.trim(),
         cred.user.displayName || email.split('@')[0]
@@ -228,6 +241,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       const cred = await signInWithPopup(fbAuth, provider);
       const idToken = await cred.user.getIdToken();
       const synced = await syncWithBackend(
+        idToken,
         cred.user.uid,
         cred.user.email || '',
         cred.user.displayName || (cred.user.email || 'user').split('@')[0]
@@ -262,6 +276,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       await updateProfile(cred.user, { displayName: name.trim() });
       const idToken = await cred.user.getIdToken();
       const synced = await syncWithBackend(
+        idToken,
         cred.user.uid,
         cred.user.email || email.trim(),
         name.trim()
@@ -324,11 +339,12 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
   const updateStatus = async (id: string, status: DsaStatus, remarks?: string) => {
     try {
+      const auth = await getFreshAuthHeaders();
       const res = await fetch(`${API_BASE}/dsas/${id}/status`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
-          ...authHeaders(),
+          ...auth,
         },
         body: JSON.stringify({ status, remarks }),
       });
@@ -342,11 +358,12 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
   const markPanVerified = async (id: string, verified: boolean) => {
     try {
+      const auth = await getFreshAuthHeaders();
       const res = await fetch(`${API_BASE}/dsas/${id}/verify-pan`, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
-          ...authHeaders(),
+          ...auth,
         },
         body: JSON.stringify({ verified }),
       });
@@ -357,6 +374,35 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
       setApiError('Failed to update PAN verification status.');
     }
   };
+
+  const uploadDocument = async (
+    file: File,
+    docType: 'PAN' | 'CHEQUE' | 'OTHER'
+  ): Promise<{ ok: boolean; id?: string; fileName?: string; error?: string }> => {
+    if (file.size > 3.5 * 1024 * 1024) {
+      return { ok: false, error: 'File must be under 3.5 MB.' };
+    }
+    try {
+      const auth = await getFreshAuthHeaders();
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('docType', docType);
+      const res = await fetch(`${API_BASE}/documents/upload`, {
+        method: 'POST',
+        headers: auth,
+        body: formData,
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { ok: false, error: body.error || 'Document upload failed.' };
+      }
+      return { ok: true, id: body.id, fileName: body.fileName };
+    } catch {
+      return { ok: false, error: 'Cannot connect to backend for document upload.' };
+    }
+  };
+
+  const getDocumentUrl = (docId: string) => `${API_BASE}/documents/${docId}`;
 
   const verifyAadhaarXml = async (file: File, shareCode: string) => {
     try {
@@ -395,6 +441,8 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         saveDsa,
         updateStatus,
         markPanVerified,
+        uploadDocument,
+        getDocumentUrl,
         verifyAadhaarXml,
       }}
     >

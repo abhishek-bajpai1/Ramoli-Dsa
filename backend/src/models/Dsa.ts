@@ -19,7 +19,9 @@ export interface IDsa extends Document {
   bankAccountNumber: string;
   ifsc: string;
   kycFileName?: string;
+  kycDocId?: string;
   chequeFileName?: string;
+  chequeDocId?: string;
   panEntityType?: string;
   panVerifiedByAdmin?: boolean;
   aadhaarMasked?: string;
@@ -55,7 +57,9 @@ const DsaSchema = new Schema<IDsa>(
     bankAccountNumber: { type: String, required: true },
     ifsc: { type: String, default: '', uppercase: true },
     kycFileName: { type: String },
+    kycDocId: { type: String },
     chequeFileName: { type: String },
+    chequeDocId: { type: String },
     panEntityType: { type: String },
     panVerifiedByAdmin: { type: Boolean, default: false },
     aadhaarMasked: { type: String },

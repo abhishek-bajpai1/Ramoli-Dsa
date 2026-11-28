@@ -26,7 +26,9 @@ export interface DsaMember {
   bankAccountNumber: string;
   ifsc: string;
   kycFileName?: string;
+  kycDocId?: string;
   chequeFileName?: string;
+  chequeDocId?: string;
   panEntityType?: string;
   panVerifiedByAdmin?: boolean;
   aadhaarMasked?: string;

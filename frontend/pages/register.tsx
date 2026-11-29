@@ -5,6 +5,7 @@ import PortalLayout from '@/components/PortalLayout';
 import RecaptchaBox, { executeRecaptcha } from '@/components/RecaptchaBox';
 import { usePortal } from '@/lib/store';
 import { DsaCategory, validatePanForCategory } from '@/lib/types';
+import { validateDocumentFile } from '@/lib/docValidator';
 
 export default function RegisterPage() {
   const router = useRouter();
@@ -26,6 +27,10 @@ export default function RegisterPage() {
   const [chequeFileName, setChequeFileName] = useState('');
   const [chequeDocId, setChequeDocId] = useState('');
   const [uploadingDoc, setUploadingDoc] = useState<'PAN' | 'CHEQUE' | null>(null);
+  const [scanStage, setScanStage] = useState<string>('');
+  const [docError, setDocError] = useState<string>('');
+  const [panVerifiedBadge, setPanVerifiedBadge] = useState<string>('');
+  const [chequeVerifiedBadge, setChequeVerifiedBadge] = useState<string>('');
 
   const [submitError, setSubmitError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -42,24 +47,72 @@ export default function RegisterPage() {
   const panCheck = validatePanForCategory(pan, category);
 
   const handleDocUpload = async (
-    file: File | undefined,
+    e: React.ChangeEvent<HTMLInputElement>,
     docType: 'PAN' | 'CHEQUE'
   ) => {
+    const file = e.target.files?.[0];
+    // Reset input so user can retry with another file if validation fails
+    e.target.value = '';
     if (!file) return;
+
     setSubmitError('');
+    setDocError('');
     setUploadingDoc(docType);
-    const res = await uploadDocument(file, docType);
-    setUploadingDoc(null);
-    if (!res.ok || !res.id) {
-      setSubmitError(res.error || 'Failed to upload document.');
-      return;
-    }
-    if (docType === 'PAN') {
-      setKycFileName(res.fileName || file.name);
-      setKycDocId(res.id);
-    } else {
-      setChequeFileName(res.fileName || file.name);
-      setChequeDocId(res.id);
+    setScanStage(`Scanning ${docType === 'PAN' ? 'PAN card' : 'cheque'}...`);
+
+    try {
+      const check = await validateDocumentFile(file, docType, {
+        expectedPan: pan,
+        expectedIfsc: ifsc,
+        onProgress: (pct) => {
+          setScanStage(`Scanning ${docType === 'PAN' ? 'PAN' : 'Cheque'}... ${pct}%`);
+        },
+      });
+
+      if (!check.valid) {
+        setUploadingDoc(null);
+        setScanStage('');
+        setDocError(check.error || 'Uploaded document failed verification.');
+        return;
+      }
+
+      setScanStage(`Uploading ${docType === 'PAN' ? 'PAN' : 'Cheque'}...`);
+      const res = await uploadDocument(file, docType);
+      setUploadingDoc(null);
+      setScanStage('');
+
+      if (!res.ok || !res.id) {
+        setDocError(res.error || 'Failed to upload document.');
+        return;
+      }
+
+      if (docType === 'PAN') {
+        setKycFileName(res.fileName || file.name);
+        setKycDocId(res.id);
+        if (!pan && check.extractedPan) {
+          setPan(check.extractedPan);
+        }
+        setPanVerifiedBadge(
+          check.extractedPan
+            ? `PAN Card verified via OCR (${check.extractedPan})`
+            : 'PAN Card verified via OCR'
+        );
+      } else {
+        setChequeFileName(res.fileName || file.name);
+        setChequeDocId(res.id);
+        if (!ifsc && check.extractedIfsc) {
+          setIfsc(check.extractedIfsc);
+        }
+        setChequeVerifiedBadge(
+          check.extractedIfsc
+            ? `Cancelled Cheque verified via OCR (${check.extractedIfsc})`
+            : 'Cancelled Cheque verified via OCR'
+        );
+      }
+    } catch {
+      setUploadingDoc(null);
+      setScanStage('');
+      setDocError('Could not scan document. Please upload a clear JPG/PNG photo.');
     }
   };
 
@@ -361,12 +414,14 @@ export default function RegisterPage() {
 
           <div className="field">
             <label>Documents (Optional — PDF, JPG, PNG up to 3.5 MB)</label>
-            <span className="field-hint">Files are uploaded securely so Admin can preview them.</span>
+            <span className="field-hint">
+              PAN cards &amp; cheques are automatically verified via OCR before upload.
+            </span>
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer' }}>
                 <Upload size={14} />{' '}
                 {uploadingDoc === 'PAN'
-                  ? 'Uploading PAN...'
+                  ? scanStage || 'Scanning PAN...'
                   : kycDocId
                   ? `✓ ${kycFileName}`
                   : 'Upload PAN Proof'}
@@ -374,13 +429,14 @@ export default function RegisterPage() {
                   type="file"
                   accept=".pdf,.jpg,.jpeg,.png"
                   style={{ display: 'none' }}
-                  onChange={(e) => handleDocUpload(e.target.files?.[0], 'PAN')}
+                  disabled={uploadingDoc !== null}
+                  onChange={(e) => handleDocUpload(e, 'PAN')}
                 />
               </label>
               <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer' }}>
                 <Upload size={14} />{' '}
                 {uploadingDoc === 'CHEQUE'
-                  ? 'Uploading Cheque...'
+                  ? scanStage || 'Scanning Cheque...'
                   : chequeDocId
                   ? `✓ ${chequeFileName}`
                   : 'Upload Cheque'}
@@ -388,10 +444,37 @@ export default function RegisterPage() {
                   type="file"
                   accept=".pdf,.jpg,.jpeg,.png"
                   style={{ display: 'none' }}
-                  onChange={(e) => handleDocUpload(e.target.files?.[0], 'CHEQUE')}
+                  disabled={uploadingDoc !== null}
+                  onChange={(e) => handleDocUpload(e, 'CHEQUE')}
                 />
               </label>
             </div>
+            {docError && (
+              <div
+                role="alert"
+                style={{
+                  fontSize: '0.8rem',
+                  color: 'var(--status-danger, #b91c1c)',
+                  marginTop: 6,
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 6,
+                }}
+              >
+                <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>{docError}</span>
+              </div>
+            )}
+            {panVerifiedBadge && (
+              <div style={{ fontSize: '0.78rem', color: 'var(--status-success)', marginTop: 4 }}>
+                ✓ {panVerifiedBadge}
+              </div>
+            )}
+            {chequeVerifiedBadge && (
+              <div style={{ fontSize: '0.78rem', color: 'var(--status-success)', marginTop: 4 }}>
+                ✓ {chequeVerifiedBadge}
+              </div>
+            )}
           </div>
         </div>
 

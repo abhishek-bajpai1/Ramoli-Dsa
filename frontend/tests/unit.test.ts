@@ -6,6 +6,10 @@ import {
   statusBadgeClass,
   validatePanForCategory,
 } from '../lib/types.ts';
+import {
+  validatePanOcrText,
+  validateChequeOcrText,
+} from '../lib/docValidator.ts';
 
 test('validatePanForCategory accepts valid Individual / Proprietorship PAN (4th char P)', () => {
   const ind = validatePanForCategory('ABCPM1234F', 'Individual');
@@ -68,4 +72,48 @@ test('statusBadgeClass maps every DSA status to its CSS badge class', () => {
   assert.equal(statusBadgeClass('Pending'), 'badge-clarification');
   assert.equal(statusBadgeClass('Active'), 'badge-active');
   assert.equal(statusBadgeClass('Rejected'), 'badge-rejected');
+});
+
+test('validatePanOcrText accepts genuine Indian PAN card text and extracts PAN', () => {
+  const samplePanText = `
+    INCOME TAX DEPARTMENT
+    GOVT. OF INDIA
+    Permanent Account Number Card
+    ABCPM1234F
+    Name: RAJESH MEHTA
+  `;
+  const res = validatePanOcrText(samplePanText);
+  assert.equal(res.valid, true);
+  assert.equal(res.extractedPan, 'ABCPM1234F');
+
+  const matched = validatePanOcrText(samplePanText, 'abcpm1234f');
+  assert.equal(matched.valid, true);
+  assert.equal(matched.extractedPan, 'ABCPM1234F');
+});
+
+test('validatePanOcrText rejects non-PAN documents and mismatched PAN numbers', () => {
+  const randomInvoice = 'Tax Invoice #1024 Total Amount Rs 5000 Thank you for shopping';
+  assert.equal(validatePanOcrText(randomInvoice).valid, false);
+
+  const panWithoutHeader = 'Random note containing ABCPM1234F without official header';
+  assert.equal(validatePanOcrText(panWithoutHeader).valid, false);
+
+  const validPanCard = 'INCOME TAX DEPARTMENT GOVT. OF INDIA Permanent Account Number ABCPM1234F';
+  const mismatch = validatePanOcrText(validPanCard, 'XYZPB9999K');
+  assert.equal(mismatch.valid, false);
+  assert.match(mismatch.error || '', /PAN mismatch/);
+});
+
+test('validateChequeOcrText accepts valid cancelled cheque and rejects unrelated docs', () => {
+  const chequeText = 'HDFC BANK PAY OR BEARER RUPEES CANCELLED IFSC: HDFC0000143 A/C 5010023456';
+  const ok = validateChequeOcrText(chequeText, 'HDFC0000143');
+  assert.equal(ok.valid, true);
+  assert.equal(ok.extractedIfsc, 'HDFC0000143');
+
+  const ifscMismatch = validateChequeOcrText(chequeText, 'SBIN0001234');
+  assert.equal(ifscMismatch.valid, false);
+  assert.match(ifscMismatch.error || '', /IFSC mismatch/);
+
+  const unrelated = 'Hello world this is a random selfie or screenshot text';
+  assert.equal(validateChequeOcrText(unrelated).valid, false);
 });

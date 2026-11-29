@@ -11,12 +11,14 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import NativeModal from '@/components/NativeModal';
+import RecaptchaBox from '@/components/RecaptchaBox';
 import { usePortal } from '@/lib/store';
 import { UserRole } from '@/lib/types';
 
 export default function LoginPage() {
   const router = useRouter();
-  const { hydrated, user, login, loginWithGoogle, signup, resetPassword } = usePortal();
+  const { hydrated, user, login, loginWithGoogle, signup, resetPassword, verifyCaptcha } =
+    usePortal();
 
   const [portal, setPortal] = useState<UserRole>('DSA');
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
@@ -24,6 +26,8 @@ export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaReset, setCaptchaReset] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
@@ -42,7 +46,24 @@ export default function LoginPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setSubmitting(true);
+
+    if (process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY) {
+      if (!captchaToken) {
+        setError('Please complete the "I\'m not a robot" Google reCAPTCHA check.');
+        return;
+      }
+      setSubmitting(true);
+      const capCheck = await verifyCaptcha(captchaToken);
+      if (!capCheck.ok) {
+        setSubmitting(false);
+        setCaptchaReset((n) => n + 1);
+        setError(capCheck.error || 'reCAPTCHA verification failed. Please try again.');
+        return;
+      }
+    } else {
+      setSubmitting(true);
+    }
+
     const result =
       portal === 'ADMIN'
         ? await login(email, password, 'ADMIN')
@@ -52,6 +73,7 @@ export default function LoginPage() {
     setSubmitting(false);
 
     if (!result.ok) {
+      setCaptchaReset((n) => n + 1);
       setError(result.error || 'Authentication failed.');
       return;
     }
@@ -362,6 +384,8 @@ export default function LoginPage() {
                 <span role="img" aria-label="Error">❌</span> Enter a password (at least 6 characters).
               </div>
             </div>
+
+            <RecaptchaBox onChange={setCaptchaToken} resetSignal={captchaReset} />
 
             <button
               type="submit"

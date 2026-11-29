@@ -56,8 +56,10 @@ interface PortalContextValue {
   updateLeadStatus: (id: string, status: LeadStatus) => Promise<void>;
   saveDsa: (
     data: Omit<DsaMember, 'id' | 'referenceNo' | 'status' | 'createdAt' | 'updatedAt'>,
-    asDraft: boolean
+    asDraft: boolean,
+    captchaToken?: string
   ) => Promise<{ ok: boolean; member?: DsaMember; error?: string }>;
+  verifyCaptcha: (captchaToken: string) => Promise<{ ok: boolean; error?: string }>;
   updateStatus: (id: string, status: DsaStatus, remarks?: string) => Promise<void>;
   markPanVerified: (id: string, verified: boolean) => Promise<void>;
   uploadDocument: (
@@ -340,18 +342,39 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     setDsas([]);
   };
 
+  const verifyCaptcha = async (
+    captchaToken: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await fetch(`${API_BASE}/auth/verify-captcha`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ captchaToken }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.ok) {
+        return { ok: false, error: body.error || 'Please complete the Google reCAPTCHA check.' };
+      }
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Unable to verify reCAPTCHA with backend.' };
+    }
+  };
+
   const saveDsa = async (
     data: Omit<DsaMember, 'id' | 'referenceNo' | 'status' | 'createdAt' | 'updatedAt'>,
-    asDraft: boolean
+    asDraft: boolean,
+    captchaToken?: string
   ): Promise<{ ok: boolean; member?: DsaMember; error?: string }> => {
     try {
+      const auth = await getFreshAuthHeaders();
       const res = await fetch(`${API_BASE}/dsas`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...auth,
         },
-        body: JSON.stringify({ ...data, asDraft }),
+        body: JSON.stringify({ ...data, asDraft, captchaToken }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -520,6 +543,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         createLead,
         updateLeadStatus,
         saveDsa,
+        verifyCaptcha,
         updateStatus,
         markPanVerified,
         uploadDocument,

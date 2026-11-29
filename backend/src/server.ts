@@ -32,6 +32,27 @@ const app = express();
 const PORT = Number(process.env.PORT || 4000);
 const JWT_SECRET = process.env.JWT_SECRET || 'ramoli_dsa_local_dev_secret';
 const MONGODB_URI = process.env.MONGODB_URI || '';
+const RECAPTCHA_SECRET_KEY = process.env.RECAPTCHA_SECRET_KEY || '';
+
+async function verifyRecaptchaToken(token: string): Promise<boolean> {
+  if (!RECAPTCHA_SECRET_KEY) return true;
+  if (!token) return false;
+  try {
+    const params = new URLSearchParams();
+    params.append('secret', RECAPTCHA_SECRET_KEY);
+    params.append('response', token);
+    const res = await fetch('https://www.google.com/recaptcha/api/siteverify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: params.toString(),
+    });
+    const data = (await res.json()) as { success?: boolean };
+    return Boolean(data.success);
+  } catch (err) {
+    console.error('reCAPTCHA verify error:', err);
+    return false;
+  }
+}
 
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
   .split(',')
@@ -214,7 +235,7 @@ function serializeDsa(doc: IDsa, leadStats?: LeadStats) {
   };
 }
 
-// ==================== HEALTH ====================
+// ==================== HEALTH & CAPTCHA ====================
 app.get('/api/health', (_req, res) => {
   const states: Record<number, string> = {
     0: 'disconnected',
@@ -226,6 +247,16 @@ app.get('/api/health', (_req, res) => {
     ok: mongoose.connection.readyState === 1,
     dbState: states[mongoose.connection.readyState] || 'unknown',
   });
+});
+
+app.post('/api/auth/verify-captcha', async (req, res) => {
+  const token = String(req.body?.captchaToken || '').trim();
+  const ok = await verifyRecaptchaToken(token);
+  if (!ok) {
+    res.status(400).json({ ok: false, error: 'Please complete the Google reCAPTCHA verification.' });
+    return;
+  }
+  res.json({ ok: true });
 });
 
 // ==================== AUTH ====================
@@ -475,6 +506,13 @@ app.get('/api/dsas/:id', async (req, res) => {
 app.post('/api/dsas', async (req, res) => {
   try {
     const body = req.body || {};
+    if (RECAPTCHA_SECRET_KEY) {
+      const captchaOk = await verifyRecaptchaToken(String(body.captchaToken || ''));
+      if (!captchaOk) {
+        res.status(400).json({ error: 'Please complete the Google reCAPTCHA verification.' });
+        return;
+      }
+    }
     const year = new Date().getFullYear();
     const refSeq = await getNextSequence(`dsa_ref_${year}`);
     const referenceNo = `RML-APP-${year}-${String(refSeq).padStart(4, '0')}`;

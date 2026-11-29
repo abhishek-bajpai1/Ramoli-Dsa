@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/router';
 import { CheckCircle2, Save, Send, Upload, AlertTriangle } from 'lucide-react';
 import PortalLayout from '@/components/PortalLayout';
+import RecaptchaBox from '@/components/RecaptchaBox';
 import { usePortal } from '@/lib/store';
 import { DsaCategory, validatePanForCategory } from '@/lib/types';
 
@@ -25,6 +26,8 @@ export default function RegisterPage() {
   const [chequeFileName, setChequeFileName] = useState('');
   const [chequeDocId, setChequeDocId] = useState('');
   const [uploadingDoc, setUploadingDoc] = useState<'PAN' | 'CHEQUE' | null>(null);
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
+  const [captchaReset, setCaptchaReset] = useState(0);
 
   const [submitError, setSubmitError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -65,6 +68,10 @@ export default function RegisterPage() {
   const handleSubmit = async (e: React.FormEvent, asDraft: boolean) => {
     e.preventDefault();
     setSubmitError('');
+    if (process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY && !captchaToken) {
+      setSubmitError('Please complete the "I\'m not a robot" Google reCAPTCHA check.');
+      return;
+    }
     setSaving(true);
     const result = await saveDsa(
       {
@@ -85,10 +92,12 @@ export default function RegisterPage() {
         chequeDocId: chequeDocId || undefined,
         panEntityType: panCheck.valid ? panCheck.entityType : undefined,
       },
-      asDraft
+      asDraft,
+      captchaToken || undefined
     );
     setSaving(false);
     if (!result.ok || !result.member) {
+      setCaptchaReset((n) => n + 1);
       setSubmitError(result.error || 'Failed to save DSA record.');
       return;
     }
@@ -376,18 +385,29 @@ export default function RegisterPage() {
         </div>
 
         <hr className="divider" />
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            className="btn btn-outline"
-            disabled={saving}
-            onClick={(e) => handleSubmit(e, true)}
-          >
-            <Save size={16} /> Save Draft
-          </button>
-          <button type="submit" className="btn btn-teal" disabled={saving}>
-            <Send size={16} /> {saving ? 'Saving...' : 'Submit Application'}
-          </button>
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: '1rem',
+            flexWrap: 'wrap',
+          }}
+        >
+          <RecaptchaBox onChange={setCaptchaToken} resetSignal={captchaReset} />
+          <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginLeft: 'auto' }}>
+            <button
+              type="button"
+              className="btn btn-outline"
+              disabled={saving}
+              onClick={(e) => handleSubmit(e, true)}
+            >
+              <Save size={16} /> Save Draft
+            </button>
+            <button type="submit" className="btn btn-teal" disabled={saving}>
+              <Send size={16} /> {saving ? 'Saving...' : 'Submit Application'}
+            </button>
+          </div>
         </div>
       </form>
     </PortalLayout>

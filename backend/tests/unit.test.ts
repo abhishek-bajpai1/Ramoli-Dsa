@@ -6,8 +6,14 @@ import { UserModel } from '../src/models/User';
 import { DocumentFileModel } from '../src/models/DocumentFile';
 import { CounterModel } from '../src/models/Counter';
 import { LeadModel } from '../src/models/Lead';
+import { RateLimitModel } from '../src/models/RateLimit';
 import { verifyFirebaseIdToken } from '../src/lib/verifyFirebaseToken';
-import { hasValidMagicBytes } from '../src/lib/security';
+import {
+  hasValidMagicBytes,
+  createPersistentRateLimiter,
+  RateLimitStore,
+} from '../src/lib/security';
+import type { Request, Response } from 'express';
 
 test('UserModel defaults role to DSA and normalizes email to lowercase', () => {
   const user = new UserModel({
@@ -152,4 +158,126 @@ test('hasValidMagicBytes accepts genuine PDF/JPG/PNG and blocks spoofed files', 
   assert.equal(hasValidMagicBytes(spoofedHtml, 'image/png'), false);
   assert.equal(hasValidMagicBytes(spoofedHtml, 'application/pdf'), false);
   assert.equal(hasValidMagicBytes(pdf, 'image/jpeg'), false);
+});
+
+test('RateLimitModel validates key, count, and TTL expiresAt field', () => {
+  const valid = new RateLimitModel({
+    _id: 'verify-captcha:1.2.3.4:100',
+    count: 3,
+    expiresAt: new Date(Date.now() + 60_000),
+  });
+  assert.equal(valid.validateSync(), undefined);
+
+  const missingExpiry = new RateLimitModel({ _id: 'bad-key', count: 1 });
+  const err = missingExpiry.validateSync();
+  assert.ok(err);
+  assert.ok(err.errors.expiresAt);
+});
+
+test('createPersistentRateLimiter persists counts across instances and enforces 429 + Retry-After', async () => {
+  const sharedDb = new Map<string, number>();
+  const mockStore: RateLimitStore = {
+    async increment(key: string): Promise<number> {
+      const nextVal = (sharedDb.get(key) || 0) + 1;
+      sharedDb.set(key, nextVal);
+      return nextVal;
+    },
+  };
+
+  // Simulate two separate serverless instances sharing the same persistent store
+  const instanceA = createPersistentRateLimiter({
+    bucket: 'test-bucket',
+    maxRequests: 2,
+    windowMs: 60_000,
+    store: mockStore,
+  });
+  const instanceB = createPersistentRateLimiter({
+    bucket: 'test-bucket',
+    maxRequests: 2,
+    windowMs: 60_000,
+    store: mockStore,
+  });
+
+  const makeMock = () => {
+    const headers: Record<string, string> = {};
+    let statusCode = 200;
+    let body: unknown = null;
+    let nextCalled = false;
+
+    const req = {
+      headers: { 'x-forwarded-for': '203.0.113.10, 10.0.0.1' },
+      socket: { remoteAddress: '127.0.0.1' },
+    } as unknown as Request;
+
+    const res = {
+      setHeader(name: string, val: string) {
+        headers[name] = val;
+      },
+      status(code: number) {
+        statusCode = code;
+        return this;
+      },
+      json(payload: unknown) {
+        body = payload;
+        return this;
+      },
+    } as unknown as Response;
+
+    const next = () => {
+      nextCalled = true;
+    };
+
+    return { req, res, next, getState: () => ({ headers, statusCode, body, nextCalled }) };
+  };
+
+  // Request 1 on Instance A -> allowed (remaining 1)
+  const r1 = makeMock();
+  await instanceA(r1.req, r1.res, r1.next);
+  assert.equal(r1.getState().nextCalled, true);
+  assert.equal(r1.getState().headers['X-RateLimit-Limit'], '2');
+  assert.equal(r1.getState().headers['X-RateLimit-Remaining'], '1');
+
+  // Request 2 on Instance B (simulated cold start) -> allowed (remaining 0)
+  const r2 = makeMock();
+  await instanceB(r2.req, r2.res, r2.next);
+  assert.equal(r2.getState().nextCalled, true);
+  assert.equal(r2.getState().headers['X-RateLimit-Remaining'], '0');
+
+  // Request 3 on Instance A -> blocked with 429 + Retry-After
+  const r3 = makeMock();
+  await instanceA(r3.req, r3.res, r3.next);
+  assert.equal(r3.getState().nextCalled, false);
+  assert.equal(r3.getState().statusCode, 429);
+  assert.ok(Number(r3.getState().headers['Retry-After']) >= 1);
+});
+
+test('createPersistentRateLimiter fails open when backing store throws', async () => {
+  const brokenStore: RateLimitStore = {
+    async increment(): Promise<number> {
+      throw new Error('Simulated transient MongoDB timeout');
+    },
+  };
+  const limiter = createPersistentRateLimiter({
+    bucket: 'fail-open',
+    maxRequests: 1,
+    windowMs: 60_000,
+    store: brokenStore,
+  });
+
+  let nextCalled = false;
+  const req = { headers: {}, socket: { remoteAddress: '127.0.0.1' } } as unknown as Request;
+  const res = {
+    setHeader() {},
+    status() {
+      return this;
+    },
+    json() {
+      return this;
+    },
+  } as unknown as Response;
+
+  await limiter(req, res, () => {
+    nextCalled = true;
+  });
+  assert.equal(nextCalled, true);
 });

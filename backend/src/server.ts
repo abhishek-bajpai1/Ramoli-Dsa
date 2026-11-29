@@ -14,7 +14,7 @@ import { getNextSequence } from './models/Counter';
 import { DocumentFileModel } from './models/DocumentFile';
 import { LeadModel, ILead, LoanType, LeadStatus } from './models/Lead';
 import { verifyFirebaseIdToken, VerifiedFirebaseUser } from './lib/verifyFirebaseToken';
-import { createRateLimiter, hasValidMagicBytes } from './lib/security';
+import { createPersistentRateLimiter, hasValidMagicBytes } from './lib/security';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -35,8 +35,31 @@ const JWT_SECRET = process.env.JWT_SECRET || 'ramoli_dsa_local_dev_secret';
 const MONGODB_URI = process.env.MONGODB_URI || '';
 const RECAPTCHA_SECRET_KEY = process.env.RECAPTCHA_SECRET_KEY || '';
 
-const publicRateLimit = createRateLimiter(30, 60 * 1000); // 30 req/min per IP
-const uploadRateLimit = createRateLimiter(15, 60 * 1000); // 15 uploads/min per IP
+const captchaRateLimit = createPersistentRateLimiter({
+  bucket: 'verify-captcha',
+  maxRequests: 30,
+  windowMs: 60 * 1000,
+});
+const authSyncRateLimit = createPersistentRateLimiter({
+  bucket: 'firebase-sync',
+  maxRequests: 30,
+  windowMs: 60 * 1000,
+});
+const dsaRegisterRateLimit = createPersistentRateLimiter({
+  bucket: 'dsas-create',
+  maxRequests: 15,
+  windowMs: 60 * 1000,
+});
+const uploadRateLimit = createPersistentRateLimiter({
+  bucket: 'documents-upload',
+  maxRequests: 15,
+  windowMs: 60 * 1000,
+});
+const leadCreateRateLimit = createPersistentRateLimiter({
+  bucket: 'leads-create',
+  maxRequests: 30,
+  windowMs: 60 * 1000,
+});
 
 // OWASP HTTP Security Headers
 app.use((_req, res, next) => {
@@ -265,7 +288,7 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-app.post('/api/auth/verify-captcha', publicRateLimit, async (req, res) => {
+app.post('/api/auth/verify-captcha', captchaRateLimit, async (req, res) => {
   const token = String(req.body?.captchaToken || '').trim();
   const ok = await verifyRecaptchaToken(token);
   if (!ok) {
@@ -277,7 +300,7 @@ app.post('/api/auth/verify-captcha', publicRateLimit, async (req, res) => {
 
 // ==================== AUTH (FIREBASE JWT ONLY) ====================
 // Cryptographically verifies Firebase ID token before syncing user to MongoDB
-app.post('/api/auth/firebase-sync', publicRateLimit, async (req, res) => {
+app.post('/api/auth/firebase-sync', authSyncRateLimit, async (req, res) => {
   try {
     const firebaseUser = await verifyBearerToken(req);
     if (!firebaseUser) {
@@ -515,7 +538,7 @@ app.get('/api/dsas/:id', async (req, res) => {
   }
 });
 
-app.post('/api/dsas', publicRateLimit, async (req, res) => {
+app.post('/api/dsas', dsaRegisterRateLimit, async (req, res) => {
   try {
     const body = req.body || {};
     if (RECAPTCHA_SECRET_KEY) {
@@ -604,7 +627,7 @@ app.patch('/api/dsas/:id/status', async (req, res) => {
 });
 
 // ==================== FREE KYC VERIFICATION ====================
-app.post('/api/kyc/verify-aadhaar-xml', upload.single('file'), (req, res) => {
+app.post('/api/kyc/verify-aadhaar-xml', uploadRateLimit, upload.single('file'), (req, res) => {
   try {
     const file = req.file;
     const shareCode = String(req.body?.shareCode || '').trim();
@@ -745,7 +768,7 @@ app.get('/api/leads', async (req, res) => {
   }
 });
 
-app.post('/api/leads', async (req, res) => {
+app.post('/api/leads', leadCreateRateLimit, async (req, res) => {
   try {
     const auth = await resolveAuthUser(req);
     if (!auth) {

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useRouter } from 'next/router';
 import { CheckCircle2, Save, Send, Upload, AlertTriangle } from 'lucide-react';
 import PortalLayout from '@/components/PortalLayout';
-import RecaptchaBox from '@/components/RecaptchaBox';
+import RecaptchaBox, { executeRecaptcha } from '@/components/RecaptchaBox';
 import { usePortal } from '@/lib/store';
 import { DsaCategory, validatePanForCategory } from '@/lib/types';
 
@@ -26,8 +26,6 @@ export default function RegisterPage() {
   const [chequeFileName, setChequeFileName] = useState('');
   const [chequeDocId, setChequeDocId] = useState('');
   const [uploadingDoc, setUploadingDoc] = useState<'PAN' | 'CHEQUE' | null>(null);
-  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
-  const [captchaReset, setCaptchaReset] = useState(0);
 
   const [submitError, setSubmitError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -68,11 +66,25 @@ export default function RegisterPage() {
   const handleSubmit = async (e: React.FormEvent, asDraft: boolean) => {
     e.preventDefault();
     setSubmitError('');
-    if (process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY && !captchaToken) {
-      setSubmitError('Please complete the "I\'m not a robot" Google reCAPTCHA check.');
-      return;
-    }
     setSaving(true);
+
+    let captchaToken: string | undefined;
+    if (process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY) {
+      try {
+        const token = await executeRecaptcha('register_dsa');
+        if (!token) {
+          setSaving(false);
+          setSubmitError('Could not complete Google reCAPTCHA check. Please try again.');
+          return;
+        }
+        captchaToken = token;
+      } catch {
+        setSaving(false);
+        setSubmitError('Google reCAPTCHA check failed. Please refresh and try again.');
+        return;
+      }
+    }
+
     const result = await saveDsa(
       {
         fullName,
@@ -93,11 +105,10 @@ export default function RegisterPage() {
         panEntityType: panCheck.valid ? panCheck.entityType : undefined,
       },
       asDraft,
-      captchaToken || undefined
+      captchaToken
     );
     setSaving(false);
     if (!result.ok || !result.member) {
-      setCaptchaReset((n) => n + 1);
       setSubmitError(result.error || 'Failed to save DSA record.');
       return;
     }
@@ -394,7 +405,7 @@ export default function RegisterPage() {
             flexWrap: 'wrap',
           }}
         >
-          <RecaptchaBox onChange={setCaptchaToken} resetSignal={captchaReset} />
+          <RecaptchaBox />
           <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginLeft: 'auto' }}>
             <button
               type="button"

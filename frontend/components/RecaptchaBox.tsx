@@ -1,83 +1,89 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect } from 'react';
+import { ShieldCheck } from 'lucide-react';
 
 declare global {
   interface Window {
     grecaptcha?: {
       ready: (cb: () => void) => void;
-      render: (
-        container: HTMLElement,
-        params: {
-          sitekey: string;
-          callback: (token: string) => void;
-          'expired-callback'?: () => void;
-          'error-callback'?: () => void;
-        }
-      ) => number;
-      reset: (widgetId?: number) => void;
+      execute: (siteKey: string, options: { action: string }) => Promise<string>;
     };
   }
 }
 
 const SITE_KEY = process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY || '';
 
-interface RecaptchaBoxProps {
-  onChange: (token: string | null) => void;
-  resetSignal?: number;
-}
+function ensureRecaptchaV3Script(): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (typeof window === 'undefined' || !SITE_KEY) {
+      resolve();
+      return;
+    }
+    if (window.grecaptcha && typeof window.grecaptcha.execute === 'function') {
+      resolve();
+      return;
+    }
 
-export default function RecaptchaBox({ onChange, resetSignal = 0 }: RecaptchaBoxProps) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const widgetIdRef = useRef<number | null>(null);
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
-
-  useEffect(() => {
-    if (!SITE_KEY || typeof window === 'undefined') return;
-
-    const renderWidget = () => {
-      if (!containerRef.current || !window.grecaptcha || widgetIdRef.current !== null) return;
-      window.grecaptcha.ready(() => {
-        if (!containerRef.current || !window.grecaptcha || widgetIdRef.current !== null) return;
-        widgetIdRef.current = window.grecaptcha.render(containerRef.current, {
-          sitekey: SITE_KEY,
-          callback: (token: string) => onChangeRef.current(token),
-          'expired-callback': () => onChangeRef.current(null),
-          'error-callback': () => onChangeRef.current(null),
-        });
-      });
-    };
-
-    const existingScript = document.querySelector<HTMLScriptElement>(
+    const existing = document.querySelector<HTMLScriptElement>(
       'script[src*="google.com/recaptcha/api.js"]'
     );
-
-    if (window.grecaptcha) {
-      renderWidget();
-    } else if (existingScript) {
-      existingScript.addEventListener('load', renderWidget);
-      return () => existingScript.removeEventListener('load', renderWidget);
-    } else {
-      const script = document.createElement('script');
-      script.src = 'https://www.google.com/recaptcha/api.js?render=explicit';
-      script.async = true;
-      script.defer = true;
-      script.onload = renderWidget;
-      document.head.appendChild(script);
+    if (existing) {
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener('error', () => reject(new Error('Failed to load reCAPTCHA')), {
+        once: true,
+      });
+      return;
     }
-  }, []);
 
+    const script = document.createElement('script');
+    script.src = `https://www.google.com/recaptcha/api.js?render=${encodeURIComponent(SITE_KEY)}`;
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error('Failed to load Google reCAPTCHA script.'));
+    document.head.appendChild(script);
+  });
+}
+
+export async function executeRecaptcha(action: string): Promise<string | null> {
+  if (!SITE_KEY || typeof window === 'undefined') return null;
+  await ensureRecaptchaV3Script();
+  return new Promise((resolve, reject) => {
+    if (!window.grecaptcha) {
+      reject(new Error('Google reCAPTCHA unavailable.'));
+      return;
+    }
+    window.grecaptcha.ready(() => {
+      window.grecaptcha!
+        .execute(SITE_KEY, { action })
+        .then((token) => resolve(token))
+        .catch((err) => reject(err));
+    });
+  });
+}
+
+export default function RecaptchaBox() {
   useEffect(() => {
-    if (resetSignal > 0 && widgetIdRef.current !== null && window.grecaptcha) {
-      window.grecaptcha.reset(widgetIdRef.current);
-      onChangeRef.current(null);
-    }
-  }, [resetSignal]);
+    ensureRecaptchaV3Script().catch(() => {});
+  }, []);
 
   if (!SITE_KEY) return null;
 
   return (
-    <div style={{ margin: '0.25rem 0', overflowX: 'auto' }}>
-      <div ref={containerRef} />
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: '0.45rem',
+        fontSize: '0.76rem',
+        color: 'var(--text-muted)',
+        padding: '0.45rem 0.65rem',
+        borderRadius: 'var(--radius-sm)',
+        background: 'var(--bg-subtle)',
+        border: '1px solid var(--border-color)',
+      }}
+    >
+      <ShieldCheck size={14} color="#0f766e" style={{ flexShrink: 0 }} />
+      <span>Protected by Google reCAPTCHA v3 bot security.</span>
     </div>
   );
 }

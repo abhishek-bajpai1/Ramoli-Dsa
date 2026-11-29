@@ -46,8 +46,10 @@ async function verifyRecaptchaToken(token: string): Promise<boolean> {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: params.toString(),
     });
-    const data = (await res.json()) as { success?: boolean };
-    return Boolean(data.success);
+    const data = (await res.json()) as { success?: boolean; score?: number };
+    if (!data.success) return false;
+    if (typeof data.score === 'number' && data.score < 0.5) return false;
+    return true;
   } catch (err) {
     console.error('reCAPTCHA verify error:', err);
     return false;

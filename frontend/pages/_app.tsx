@@ -101,12 +101,18 @@ export default function App({ Component, pageProps }: AppProps) {
   return (
     <PortalProvider>
       <Head>
-        <title>Ramoli Finance — DSA Onboarding Portal (Phase 1)</title>
+        <title>Ramoli Finance — Your Trusted Financial Partner in India</title>
         <meta
           name="description"
           content="Ramoli Finance Direct Selling Agent Registration & Onboarding Management Portal"
         />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        <link
+          href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700;800&display=swap"
+          rel="stylesheet"
+        />
       </Head>
       <Component {...pageProps} />
     </PortalProvider>

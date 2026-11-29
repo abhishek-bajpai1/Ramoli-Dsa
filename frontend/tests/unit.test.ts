@@ -9,6 +9,7 @@ import {
 import {
   validatePanOcrText,
   validateChequeOcrText,
+  extractPanCandidates,
 } from '../lib/docValidator.ts';
 
 test('validatePanForCategory accepts valid Individual / Proprietorship PAN (4th char P)', () => {
@@ -116,4 +117,23 @@ test('validateChequeOcrText accepts valid cancelled cheque and rejects unrelated
 
   const unrelated = 'Hello world this is a random selfie or screenshot text';
   assert.equal(validateChequeOcrText(unrelated).valid, false);
+});
+
+test('validatePanOcrText accepts DigiLocker PAN cards and noisy real-photo OCR', () => {
+  const digiLockerText = 'DIGILOCKER VERIFIED PAN VERIFICATION RECORD Name: ANITA SHARMA ABCPA5021K';
+  const dl = validatePanOcrText(digiLockerText);
+  assert.equal(dl.valid, true);
+  assert.equal(dl.extractedPan, 'ABCPA5021K');
+
+  // Common OCR confusion on real camera photo (O instead of 0, extra space)
+  const noisyPhoto = 'GOVT OF INDIA Permanent Account ABCPM 123OF Signature';
+  const repaired = extractPanCandidates(noisyPhoto);
+  assert.ok(repaired.includes('ABCPM1230F'));
+  assert.equal(validatePanOcrText(noisyPhoto).valid, true);
+
+  // If camera glare hides the blue header, exact entered PAN still passes
+  const glarePhoto = 'RAJESH KUMAR 14/05/1992 ABCPM1234F';
+  assert.equal(validatePanOcrText(glarePhoto, 'ABCPM1234F').valid, true);
+  // Without entered PAN or header, random text still fails
+  assert.equal(validatePanOcrText(glarePhoto).valid, false);
 });

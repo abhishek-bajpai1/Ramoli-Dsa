@@ -9,6 +9,34 @@ export type DsaCategory =
 
 export type DsaStatus = 'Draft' | 'Pending' | 'Active' | 'Rejected';
 
+export type LoanType = 'Personal Loan' | 'MSME Loan' | 'Gold Loan';
+export type LeadStatus = 'New' | 'In Review' | 'Approved' | 'Disbursed' | 'Rejected';
+
+export interface LeadStats {
+  total: number;
+  personalLoan: number;
+  msmeLoan: number;
+  goldLoan: number;
+}
+
+export interface DsaLead {
+  id: string;
+  leadRef: string;
+  dsaId: string;
+  dsaCode: string;
+  dsaEmail: string;
+  dsaName: string;
+  loanType: LoanType;
+  loanAmount: number;
+  customerName: string;
+  customerMobile: string;
+  city: string;
+  notes?: string;
+  status: LeadStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface DsaMember {
   id: string;
   referenceNo: string;
@@ -35,6 +63,7 @@ export interface DsaMember {
   aadhaarVerified?: boolean;
   aadhaarName?: string;
   remarks?: string;
+  leadStats?: LeadStats;
   createdAt: string;
   updatedAt: string;
 }
@@ -92,6 +121,21 @@ export function statusBadgeClass(status: DsaStatus): string {
     case 'Pending':
       return 'badge-clarification';
     case 'Active':
+      return 'badge-active';
+    case 'Rejected':
+      return 'badge-rejected';
+  }
+}
+
+export function leadStatusBadgeClass(status: LeadStatus): string {
+  switch (status) {
+    case 'New':
+      return 'badge-submitted';
+    case 'In Review':
+      return 'badge-clarification';
+    case 'Approved':
+      return 'badge-approved';
+    case 'Disbursed':
       return 'badge-active';
     case 'Rejected':
       return 'badge-rejected';

@@ -10,7 +10,7 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import { getFirebaseAuth, initFirebaseAnalytics } from './firebase';
-import { DsaMember, DsaStatus, UserRole } from './types';
+import { DsaLead, DsaMember, DsaStatus, LeadStatus, LoanType, UserRole } from './types';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000/api';
 
@@ -41,7 +41,19 @@ interface PortalContextValue {
   resetPassword: (email: string) => Promise<{ ok: boolean; error?: string }>;
   logout: () => Promise<void>;
   dsas: DsaMember[];
+  leads: DsaLead[];
   refreshDsas: () => Promise<void>;
+  refreshLeads: () => Promise<void>;
+  createLead: (data: {
+    dsaId?: string;
+    loanType: LoanType;
+    loanAmount: number;
+    customerName: string;
+    customerMobile: string;
+    city: string;
+    notes?: string;
+  }) => Promise<{ ok: boolean; lead?: DsaLead; error?: string }>;
+  updateLeadStatus: (id: string, status: LeadStatus) => Promise<void>;
   saveDsa: (
     data: Omit<DsaMember, 'id' | 'referenceNo' | 'status' | 'createdAt' | 'updatedAt'>,
     asDraft: boolean
@@ -95,6 +107,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
   const [token, setToken] = useState<string | null>(null);
   const [role, setRoleState] = useState<UserRole>('DSA');
   const [dsas, setDsas] = useState<DsaMember[]>([]);
+  const [leads, setLeads] = useState<DsaLead[]>([]);
   const [hydrated, setHydrated] = useState(false);
   const [loadingDsas, setLoadingDsas] = useState(false);
   const [apiError, setApiError] = useState<string | null>(null);
@@ -189,11 +202,25 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
     }
   }, [getFreshAuthHeaders, user?.email]);
 
+  const refreshLeads = useCallback(async () => {
+    if (!user?.email) return;
+    try {
+      const headers = await getFreshAuthHeaders();
+      const res = await fetch(`${API_BASE}/leads`, { headers });
+      if (!res.ok) return;
+      const data: DsaLead[] = await res.json();
+      setLeads(data);
+    } catch {
+      // ignore transient errors
+    }
+  }, [getFreshAuthHeaders, user?.email]);
+
   useEffect(() => {
     if (hydrated && user) {
       refreshDsas();
+      refreshLeads();
     }
-  }, [hydrated, user, refreshDsas]);
+  }, [hydrated, user, refreshDsas, refreshLeads]);
 
   const login = async (
     email: string,
@@ -404,6 +431,56 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
   const getDocumentUrl = (docId: string) => `${API_BASE}/documents/${docId}`;
 
+  const createLead = async (data: {
+    dsaId?: string;
+    loanType: LoanType;
+    loanAmount: number;
+    customerName: string;
+    customerMobile: string;
+    city: string;
+    notes?: string;
+  }): Promise<{ ok: boolean; lead?: DsaLead; error?: string }> => {
+    try {
+      const auth = await getFreshAuthHeaders();
+      const res = await fetch(`${API_BASE}/leads`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...auth,
+        },
+        body: JSON.stringify(data),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        return { ok: false, error: body.error || 'Failed to submit lead.' };
+      }
+      setLeads((prev) => [body, ...prev]);
+      refreshDsas();
+      return { ok: true, lead: body };
+    } catch {
+      return { ok: false, error: 'Cannot connect to backend server.' };
+    }
+  };
+
+  const updateLeadStatus = async (id: string, status: LeadStatus) => {
+    try {
+      const auth = await getFreshAuthHeaders();
+      const res = await fetch(`${API_BASE}/leads/${id}/status`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          ...auth,
+        },
+        body: JSON.stringify({ status }),
+      });
+      if (!res.ok) return;
+      const updated: DsaLead = await res.json();
+      setLeads((prev) => prev.map((l) => (l.id === id ? updated : l)));
+    } catch {
+      setApiError('Failed to update lead status.');
+    }
+  };
+
   const verifyAadhaarXml = async (file: File, shareCode: string) => {
     try {
       const formData = new FormData();
@@ -437,7 +514,11 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         resetPassword,
         logout,
         dsas,
+        leads,
         refreshDsas,
+        refreshLeads,
+        createLead,
+        updateLeadStatus,
         saveDsa,
         updateStatus,
         markPanVerified,

@@ -1,14 +1,58 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
-import { UserPlus, ArrowRight, Check, X, Users } from 'lucide-react';
+import { UserPlus, ArrowRight, Check, X, Users, PlusCircle } from 'lucide-react';
 import PortalLayout from '@/components/PortalLayout';
+import NativeModal from '@/components/NativeModal';
 import { usePortal } from '@/lib/store';
-import { DsaStatus, maskAccountNumber, maskPan, statusBadgeClass } from '@/lib/types';
+import {
+  DsaStatus,
+  LoanType,
+  leadStatusBadgeClass,
+  maskAccountNumber,
+  maskPan,
+  statusBadgeClass,
+} from '@/lib/types';
 
 export default function HomePage() {
-  const { user, role, dsas, updateStatus } = usePortal();
+  const { user, role, dsas, leads, updateStatus, createLead } = usePortal();
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | DsaStatus>('ALL');
+
+  // Add Lead modal state (for Active DSA Partner)
+  const [leadModalOpen, setLeadModalOpen] = useState(false);
+  const [loanType, setLoanType] = useState<LoanType>('Personal Loan');
+  const [customerName, setCustomerName] = useState('');
+  const [customerMobile, setCustomerMobile] = useState('');
+  const [loanAmount, setLoanAmount] = useState('');
+  const [leadCity, setLeadCity] = useState('');
+  const [leadNotes, setLeadNotes] = useState('');
+  const [leadSaving, setLeadSaving] = useState(false);
+  const [leadError, setLeadError] = useState('');
+
+  const handleCreateLead = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLeadError('');
+    setLeadSaving(true);
+    const res = await createLead({
+      loanType,
+      loanAmount: Number(loanAmount),
+      customerName,
+      customerMobile,
+      city: leadCity,
+      notes: leadNotes || undefined,
+    });
+    setLeadSaving(false);
+    if (!res.ok) {
+      setLeadError(res.error || 'Could not submit lead.');
+      return;
+    }
+    setCustomerName('');
+    setCustomerMobile('');
+    setLoanAmount('');
+    setLeadCity('');
+    setLeadNotes('');
+    setLeadModalOpen(false);
+  };
 
   // ==================== DSA PARTNER VIEW ====================
   if (role === 'DSA') {
@@ -32,6 +76,8 @@ export default function HomePage() {
         </PortalLayout>
       );
     }
+
+    const myStats = myProfile.leadStats || { total: 0, personalLoan: 0, msmeLoan: 0, goldLoan: 0 };
 
     return (
       <PortalLayout title="My DSA Status">
@@ -82,6 +128,101 @@ export default function HomePage() {
           </div>
         </div>
 
+        {/* Lead Stats for Active DSA */}
+        {myProfile.status === 'Active' && (
+          <>
+            <div className="kpi-grid">
+              <div className="kpi-card">
+                <span className="kpi-label">Total Leads</span>
+                <span className="kpi-value">{myStats.total}</span>
+              </div>
+              <div className="kpi-card">
+                <span className="kpi-label">Personal Loan</span>
+                <span className="kpi-value" style={{ color: 'var(--status-info)' }}>
+                  {myStats.personalLoan}
+                </span>
+              </div>
+              <div className="kpi-card">
+                <span className="kpi-label">MSME Loan</span>
+                <span className="kpi-value" style={{ color: 'var(--brand-teal)' }}>
+                  {myStats.msmeLoan}
+                </span>
+              </div>
+              <div className="kpi-card">
+                <span className="kpi-label">Gold Loan</span>
+                <span className="kpi-value" style={{ color: 'var(--brand-gold)' }}>
+                  {myStats.goldLoan}
+                </span>
+              </div>
+            </div>
+
+            <div className="card" style={{ marginBottom: '1.25rem' }}>
+              <div className="card-header">
+                <div>
+                  <h3 className="card-title">My Generated Leads</h3>
+                  <p className="card-subtitle">
+                    Submit customer leads for Personal Loan, MSME Loan, or Gold Loan.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-teal btn-sm"
+                  onClick={() => {
+                    setLeadError('');
+                    setLeadCity(myProfile.city || '');
+                    setLeadModalOpen(true);
+                  }}
+                >
+                  <PlusCircle size={15} /> Add New Lead
+                </button>
+              </div>
+
+              {leads.length === 0 ? (
+                <p className="muted" style={{ margin: '0.5rem 0 0', fontSize: '0.88rem' }}>
+                  No leads generated yet. Click <strong>Add New Lead</strong> to submit your first customer lead.
+                </p>
+              ) : (
+                <div tabIndex={0} role="region" aria-labelledby="my-leads-cap" className="table-wrapper">
+                  <table className="data-table">
+                    <caption id="my-leads-cap">My Leads ({leads.length})</caption>
+                    <thead>
+                      <tr>
+                        <th>Lead Ref</th>
+                        <th>Customer</th>
+                        <th>Loan Type</th>
+                        <th>Amount (₹)</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {leads.map((lead) => (
+                        <tr key={lead.id}>
+                          <th className="mono">{lead.leadRef}</th>
+                          <td data-label="Customer">
+                            <div style={{ fontWeight: 600 }}>{lead.customerName}</div>
+                            <div className="muted" style={{ fontSize: '0.78rem' }}>
+                              +91 {lead.customerMobile} • {lead.city}
+                            </div>
+                          </td>
+                          <td data-label="Loan Type">{lead.loanType}</td>
+                          <td data-label="Amount (₹)" className="mono">
+                            ₹{lead.loanAmount.toLocaleString('en-IN')}
+                          </td>
+                          <td data-label="Status">
+                            <span className={`badge ${leadStatusBadgeClass(lead.status)}`}>
+                              {lead.status}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+
         <div className="card">
           <div className="card-header">
             <div>
@@ -92,7 +233,7 @@ export default function HomePage() {
               <span className={`badge ${statusBadgeClass(myProfile.status)}`}>
                 {myProfile.status}
               </span>
-              <Link href="/register" className="btn btn-teal btn-sm">
+              <Link href="/register" className="btn btn-outline btn-sm">
                 <UserPlus size={14} /> New Registration
               </Link>
             </div>
@@ -113,6 +254,100 @@ export default function HomePage() {
             </div>
           </div>
         </div>
+
+        <NativeModal
+          open={leadModalOpen}
+          title="Submit New Customer Lead"
+          onClose={() => setLeadModalOpen(false)}
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn btn-outline"
+                autoFocus
+                onClick={() => setLeadModalOpen(false)}
+              >
+                Cancel
+              </button>
+              <button type="submit" form="add-lead-form" className="btn btn-teal" disabled={leadSaving}>
+                {leadSaving ? 'Submitting...' : 'Submit Lead'}
+              </button>
+            </>
+          }
+        >
+          <form id="add-lead-form" onSubmit={handleCreateLead} style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+            {leadError && (
+              <div className="alert alert-danger" role="alert">
+                <span>{leadError}</span>
+              </div>
+            )}
+            <div className="field">
+              <label htmlFor="lead-loan-type">Loan Type <span className="req">*</span></label>
+              <select
+                id="lead-loan-type"
+                value={loanType}
+                onChange={(e) => setLoanType(e.target.value as LoanType)}
+              >
+                <option value="Personal Loan">Personal Loan</option>
+                <option value="MSME Loan">MSME Loan</option>
+                <option value="Gold Loan">Gold Loan</option>
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="lead-cust-name">Customer Name <span className="req">*</span></label>
+              <input
+                id="lead-cust-name"
+                type="text"
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                required
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="lead-cust-mobile">Customer Mobile <span className="req">*</span></label>
+              <input
+                id="lead-cust-mobile"
+                type="text"
+                inputMode="numeric"
+                pattern="[6-9][0-9]{9}"
+                maxLength={10}
+                value={customerMobile}
+                onChange={(e) => setCustomerMobile(e.target.value.replace(/\D/g, ''))}
+                required
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="lead-amount">Loan Amount (₹) <span className="req">*</span></label>
+              <input
+                id="lead-amount"
+                type="number"
+                min={1000}
+                step={1000}
+                value={loanAmount}
+                onChange={(e) => setLoanAmount(e.target.value)}
+                required
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="lead-city">City</label>
+              <input
+                id="lead-city"
+                type="text"
+                value={leadCity}
+                onChange={(e) => setLeadCity(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="lead-notes">Notes (Optional)</label>
+              <textarea
+                id="lead-notes"
+                value={leadNotes}
+                onChange={(e) => setLeadNotes(e.target.value)}
+                placeholder="Any remarks about customer requirement..."
+              />
+            </div>
+          </form>
+        </NativeModal>
       </PortalLayout>
     );
   }
@@ -121,7 +356,10 @@ export default function HomePage() {
   const total = dsas.length;
   const activeCount = dsas.filter((d) => d.status === 'Active').length;
   const pendingCount = dsas.filter((d) => d.status === 'Pending').length;
-  const draftCount = dsas.filter((d) => d.status === 'Draft').length;
+  const totalLeads = dsas.reduce((sum, d) => sum + (d.leadStats?.total || 0), 0);
+  const totalPersonal = dsas.reduce((sum, d) => sum + (d.leadStats?.personalLoan || 0), 0);
+  const totalMsme = dsas.reduce((sum, d) => sum + (d.leadStats?.msmeLoan || 0), 0);
+  const totalGold = dsas.reduce((sum, d) => sum + (d.leadStats?.goldLoan || 0), 0);
 
   const filtered = dsas.filter((d) => {
     const q = search.trim().toLowerCase();
@@ -156,9 +394,12 @@ export default function HomePage() {
           </span>
         </div>
         <div className="kpi-card">
-          <span className="kpi-label">Drafts</span>
-          <span className="kpi-value" style={{ color: 'var(--text-secondary)' }}>
-            {draftCount}
+          <span className="kpi-label">Total Leads Generated</span>
+          <span className="kpi-value" style={{ color: 'var(--brand-teal)' }}>
+            {totalLeads}
+          </span>
+          <span className="kpi-meta">
+            PL: {totalPersonal} • MSME: {totalMsme} • Gold: {totalGold}
           </span>
         </div>
       </div>
@@ -166,9 +407,9 @@ export default function HomePage() {
       <div className="card">
         <div className="card-header">
           <div>
-            <h2 className="card-title">All DSA Partners</h2>
+            <h2 className="card-title">All DSA Partners &amp; Lead Performance</h2>
             <p className="card-subtitle">
-              Search DSAs, view generated DSA codes, or approve/reject pending registrations.
+              Track active DSA partners and leads generated by loan type (Personal, MSME, Gold).
             </p>
           </div>
           <Link href="/register" className="btn btn-teal">
@@ -232,57 +473,78 @@ export default function HomePage() {
                   <th>DSA Code / Ref</th>
                   <th>Partner &amp; Business</th>
                   <th>City</th>
-                  <th>PAN</th>
                   <th>Status</th>
+                  <th>Personal Loan</th>
+                  <th>MSME Loan</th>
+                  <th>Gold Loan</th>
+                  <th>Total Leads</th>
                   <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((dsa) => (
-                  <tr key={dsa.id}>
-                    <th className="mono">{dsa.dsaCode || dsa.referenceNo}</th>
-                    <td data-label="Partner & Business">
-                      <div style={{ fontWeight: 600 }}>{dsa.fullName}</div>
-                      <div className="muted" style={{ fontSize: '0.78rem' }}>
-                        {dsa.businessName} • {dsa.category}
-                      </div>
-                    </td>
-                    <td data-label="City">{dsa.city}</td>
-                    <td data-label="PAN" className="mono">
-                      {maskPan(dsa.pan)}
-                    </td>
-                    <td data-label="Status">
-                      <span className={`badge ${statusBadgeClass(dsa.status)}`}>{dsa.status}</span>
-                    </td>
-                    <td data-label="Actions">
-                      <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-                        {dsa.status === 'Pending' && (
-                          <>
-                            <button
-                              type="button"
-                              className="btn btn-teal btn-sm"
-                              onClick={() => updateStatus(dsa.id, 'Active', 'Approved by Admin')}
-                              title="Approve & generate DSA code"
-                            >
-                              <Check size={14} /> Approve
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-danger btn-sm"
-                              onClick={() => updateStatus(dsa.id, 'Rejected', 'Rejected by Admin')}
-                              title="Reject application"
-                            >
-                              <X size={14} />
-                            </button>
-                          </>
-                        )}
-                        <Link href={`/applications/${dsa.id}`} className="btn btn-outline btn-sm">
-                          View <ArrowRight size={13} />
-                        </Link>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {filtered.map((dsa) => {
+                  const stats = dsa.leadStats || {
+                    total: 0,
+                    personalLoan: 0,
+                    msmeLoan: 0,
+                    goldLoan: 0,
+                  };
+                  const isActive = dsa.status === 'Active';
+                  return (
+                    <tr key={dsa.id}>
+                      <th className="mono">{dsa.dsaCode || dsa.referenceNo}</th>
+                      <td data-label="Partner & Business">
+                        <div style={{ fontWeight: 600 }}>{dsa.fullName}</div>
+                        <div className="muted" style={{ fontSize: '0.78rem' }}>
+                          {dsa.businessName} • {dsa.category}
+                        </div>
+                      </td>
+                      <td data-label="City">{dsa.city}</td>
+                      <td data-label="Status">
+                        <span className={`badge ${statusBadgeClass(dsa.status)}`}>{dsa.status}</span>
+                      </td>
+                      <td data-label="Personal Loan" className="mono">
+                        {isActive ? stats.personalLoan : '—'}
+                      </td>
+                      <td data-label="MSME Loan" className="mono">
+                        {isActive ? stats.msmeLoan : '—'}
+                      </td>
+                      <td data-label="Gold Loan" className="mono">
+                        {isActive ? stats.goldLoan : '—'}
+                      </td>
+                      <td data-label="Total Leads" className="mono" style={{ fontWeight: 700 }}>
+                        {isActive ? stats.total : '—'}
+                      </td>
+                      <td data-label="Actions">
+                        <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                          {dsa.status === 'Pending' && (
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-teal btn-sm"
+                                onClick={() => updateStatus(dsa.id, 'Active', 'Approved by Admin')}
+                                title="Approve & generate DSA code"
+                              >
+                                <Check size={14} /> Approve
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-danger btn-sm"
+                                onClick={() => updateStatus(dsa.id, 'Rejected', 'Rejected by Admin')}
+                                title="Reject application"
+                              >
+                                <X size={14} />
+                              </button>
+                            </>
+                          )}
+                          <Link href={`/applications/${dsa.id}`} className="btn btn-outline btn-sm">
+                            View <ArrowRight size={13} />
+                          </Link>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

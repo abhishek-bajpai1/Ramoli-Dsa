@@ -13,6 +13,7 @@ import { UserModel, IUser } from './models/User';
 import { DsaModel, IDsa } from './models/Dsa';
 import { getNextSequence } from './models/Counter';
 import { DocumentFileModel } from './models/DocumentFile';
+import { LeadModel, ILead, LoanType, LeadStatus } from './models/Lead';
 import { verifyFirebaseIdToken, VerifiedFirebaseUser } from './lib/verifyFirebaseToken';
 
 const upload = multer({
@@ -113,7 +114,74 @@ async function resolveAuthUser(
   return { firebaseUser, dbUser };
 }
 
-function serializeDsa(doc: IDsa) {
+interface LeadStats {
+  total: number;
+  personalLoan: number;
+  msmeLoan: number;
+  goldLoan: number;
+}
+
+const EMPTY_LEAD_STATS: LeadStats = {
+  total: 0,
+  personalLoan: 0,
+  msmeLoan: 0,
+  goldLoan: 0,
+};
+
+async function getLeadStatsMap(dsaIds?: string[]): Promise<Record<string, LeadStats>> {
+  const match = dsaIds && dsaIds.length > 0 ? { dsaId: { $in: dsaIds } } : {};
+  const rows = await LeadModel.aggregate<{
+    _id: string;
+    total: number;
+    personalLoan: number;
+    msmeLoan: number;
+    goldLoan: number;
+  }>([
+    { $match: match },
+    {
+      $group: {
+        _id: '$dsaId',
+        total: { $sum: 1 },
+        personalLoan: { $sum: { $cond: [{ $eq: ['$loanType', 'Personal Loan'] }, 1, 0] } },
+        msmeLoan: { $sum: { $cond: [{ $eq: ['$loanType', 'MSME Loan'] }, 1, 0] } },
+        goldLoan: { $sum: { $cond: [{ $eq: ['$loanType', 'Gold Loan'] }, 1, 0] } },
+      },
+    },
+  ]);
+
+  const map: Record<string, LeadStats> = {};
+  for (const r of rows) {
+    map[String(r._id)] = {
+      total: r.total,
+      personalLoan: r.personalLoan,
+      msmeLoan: r.msmeLoan,
+      goldLoan: r.goldLoan,
+    };
+  }
+  return map;
+}
+
+function serializeLead(doc: ILead) {
+  return {
+    id: String(doc._id),
+    leadRef: doc.leadRef,
+    dsaId: doc.dsaId,
+    dsaCode: doc.dsaCode,
+    dsaEmail: doc.dsaEmail,
+    dsaName: doc.dsaName,
+    loanType: doc.loanType,
+    loanAmount: doc.loanAmount,
+    customerName: doc.customerName,
+    customerMobile: doc.customerMobile,
+    city: doc.city,
+    notes: doc.notes,
+    status: doc.status,
+    createdAt: doc.createdAt.toISOString(),
+    updatedAt: doc.updatedAt.toISOString(),
+  };
+}
+
+function serializeDsa(doc: IDsa, leadStats?: LeadStats) {
   return {
     id: String(doc._id),
     referenceNo: doc.referenceNo,
@@ -140,6 +208,7 @@ function serializeDsa(doc: IDsa) {
     aadhaarVerified: Boolean(doc.aadhaarVerified),
     aadhaarName: doc.aadhaarName,
     remarks: doc.remarks,
+    leadStats: leadStats || EMPTY_LEAD_STATS,
     createdAt: doc.createdAt.toISOString(),
     updatedAt: doc.updatedAt.toISOString(),
   };
@@ -362,12 +431,14 @@ app.get('/api/dsas', async (req, res) => {
 
     if (!auth.dbUser || auth.dbUser.role !== 'ADMIN') {
       const own = await DsaModel.find({ email: auth.firebaseUser.email }).sort({ createdAt: -1 });
-      res.json(own.map(serializeDsa));
+      const statsMap = await getLeadStatsMap(own.map((d) => String(d._id)));
+      res.json(own.map((d) => serializeDsa(d, statsMap[String(d._id)])));
       return;
     }
 
     const list = await DsaModel.find().sort({ createdAt: -1 });
-    res.json(list.map(serializeDsa));
+    const statsMap = await getLeadStatsMap();
+    res.json(list.map((d) => serializeDsa(d, statsMap[String(d._id)])));
   } catch (err) {
     console.error('List DSAs error:', err);
     res.status(500).json({ error: 'Failed to load DSA records.' });
@@ -394,7 +465,8 @@ app.get('/api/dsas/:id', async (req, res) => {
       return;
     }
 
-    res.json(serializeDsa(item));
+    const statsMap = await getLeadStatsMap([String(item._id)]);
+    res.json(serializeDsa(item, statsMap[String(item._id)]));
   } catch {
     res.status(404).json({ error: 'DSA not found.' });
   }
@@ -585,6 +657,136 @@ app.patch('/api/dsas/:id/verify-pan', async (req, res) => {
   } catch (err) {
     console.error('Verify PAN error:', err);
     res.status(500).json({ error: 'Failed to update PAN verification status.' });
+  }
+});
+
+// ==================== LEADS (PERSONAL / MSME / GOLD LOAN) ====================
+const VALID_LOAN_TYPES: LoanType[] = ['Personal Loan', 'MSME Loan', 'Gold Loan'];
+const VALID_LEAD_STATUSES: LeadStatus[] = ['New', 'In Review', 'Approved', 'Disbursed', 'Rejected'];
+
+app.get('/api/leads', async (req, res) => {
+  try {
+    const auth = await resolveAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const isAdmin = auth.dbUser?.role === 'ADMIN';
+    const filter: Record<string, unknown> = {};
+    if (!isAdmin) {
+      filter.dsaEmail = auth.firebaseUser.email;
+    } else if (typeof req.query.dsaId === 'string' && req.query.dsaId.trim()) {
+      filter.dsaId = req.query.dsaId.trim();
+    }
+
+    if (
+      typeof req.query.loanType === 'string' &&
+      VALID_LOAN_TYPES.includes(req.query.loanType as LoanType)
+    ) {
+      filter.loanType = req.query.loanType;
+    }
+
+    const list = await LeadModel.find(filter).sort({ createdAt: -1 });
+    res.json(list.map(serializeLead));
+  } catch (err) {
+    console.error('List leads error:', err);
+    res.status(500).json({ error: 'Failed to load leads.' });
+  }
+});
+
+app.post('/api/leads', async (req, res) => {
+  try {
+    const auth = await resolveAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const body = req.body || {};
+    const loanType = body.loanType as LoanType;
+    const loanAmount = Number(body.loanAmount);
+    const customerName = String(body.customerName || '').trim();
+    const customerMobile = String(body.customerMobile || '').trim();
+    const city = String(body.city || '').trim();
+    const notes = body.notes ? String(body.notes).trim() : undefined;
+
+    if (!VALID_LOAN_TYPES.includes(loanType)) {
+      res.status(400).json({ error: 'Loan type must be Personal Loan, MSME Loan, or Gold Loan.' });
+      return;
+    }
+    if (!customerName || !customerMobile || !Number.isFinite(loanAmount) || loanAmount <= 0) {
+      res.status(400).json({ error: 'Customer name, mobile number, and positive loan amount are required.' });
+      return;
+    }
+
+    const isAdmin = auth.dbUser?.role === 'ADMIN';
+    const dsa = isAdmin && body.dsaId
+      ? await DsaModel.findById(body.dsaId)
+      : await DsaModel.findOne({ email: auth.firebaseUser.email, status: 'Active' });
+
+    if (!dsa || dsa.status !== 'Active' || !dsa.dsaCode) {
+      res.status(403).json({
+        error: 'Only Active DSA partners with an approved DSA code can generate leads.',
+      });
+      return;
+    }
+
+    const year = new Date().getFullYear();
+    const seq = await getNextSequence(`dsa_lead_${year}`);
+    const leadRef = `RML-LD-${year}-${String(seq).padStart(4, '0')}`;
+
+    const created = await LeadModel.create({
+      leadRef,
+      dsaId: String(dsa._id),
+      dsaCode: dsa.dsaCode,
+      dsaEmail: dsa.email,
+      dsaName: dsa.fullName,
+      loanType,
+      loanAmount,
+      customerName,
+      customerMobile,
+      city: city || dsa.city || '',
+      notes,
+      status: 'New',
+    });
+
+    res.status(201).json(serializeLead(created));
+  } catch (err) {
+    console.error('Create lead error:', err);
+    res.status(400).json({ error: 'Failed to create lead.' });
+  }
+});
+
+app.patch('/api/leads/:id/status', async (req, res) => {
+  try {
+    const auth = await resolveAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    if (auth.dbUser?.role !== 'ADMIN') {
+      res.status(403).json({ error: 'Admin access required to update lead status.' });
+      return;
+    }
+
+    const status = req.body?.status as LeadStatus;
+    if (!VALID_LEAD_STATUSES.includes(status)) {
+      res.status(400).json({ error: 'Invalid lead status.' });
+      return;
+    }
+
+    const existing = await LeadModel.findById(req.params.id);
+    if (!existing) {
+      res.status(404).json({ error: 'Lead not found.' });
+      return;
+    }
+    existing.status = status;
+    await existing.save();
+    res.json(serializeLead(existing));
+  } catch (err) {
+    console.error('Update lead status error:', err);
+    res.status(500).json({ error: 'Failed to update lead status.' });
   }
 });
 

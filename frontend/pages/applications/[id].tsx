@@ -33,7 +33,7 @@ export default function DsaDetailPage() {
     leads,
     updateStatus,
     markPanVerified,
-    getDocumentUrl,
+    openDocument,
     createLead,
     updateLeadStatus,
   } = usePortal();
@@ -178,26 +178,24 @@ export default function DsaDetailPage() {
               {dsa.kycDocId || dsa.chequeDocId || dsa.kycFileName || dsa.chequeFileName ? (
                 <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.35rem' }}>
                   {dsa.kycDocId ? (
-                    <a
-                      href={getDocumentUrl(dsa.kycDocId)}
-                      target="_blank"
-                      rel="noreferrer"
+                    <button
+                      type="button"
                       className="btn btn-outline btn-sm"
+                      onClick={() => openDocument(dsa.kycDocId!)}
                     >
                       <FileText size={13} /> View PAN ({dsa.kycFileName || 'File'}) <ExternalLink size={12} />
-                    </a>
+                    </button>
                   ) : dsa.kycFileName ? (
                     <span className="muted">{dsa.kycFileName} (name only)</span>
                   ) : null}
                   {dsa.chequeDocId ? (
-                    <a
-                      href={getDocumentUrl(dsa.chequeDocId)}
-                      target="_blank"
-                      rel="noreferrer"
+                    <button
+                      type="button"
                       className="btn btn-outline btn-sm"
+                      onClick={() => openDocument(dsa.chequeDocId!)}
                     >
                       <FileText size={13} /> View Cheque ({dsa.chequeFileName || 'File'}) <ExternalLink size={12} />
-                    </a>
+                    </button>
                   ) : dsa.chequeFileName ? (
                     <span className="muted">{dsa.chequeFileName} (name only)</span>
                   ) : null}

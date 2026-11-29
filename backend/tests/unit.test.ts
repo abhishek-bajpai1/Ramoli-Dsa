@@ -7,6 +7,7 @@ import { DocumentFileModel } from '../src/models/DocumentFile';
 import { CounterModel } from '../src/models/Counter';
 import { LeadModel } from '../src/models/Lead';
 import { verifyFirebaseIdToken } from '../src/lib/verifyFirebaseToken';
+import { hasValidMagicBytes } from '../src/lib/security';
 
 test('UserModel defaults role to DSA and normalizes email to lowercase', () => {
   const user = new UserModel({
@@ -136,4 +137,19 @@ test('LeadModel validates Personal, MSME, and Gold Loan types and rejects invali
   assert.ok(err);
   assert.ok(err.errors.loanType);
   assert.ok(err.errors.loanAmount);
+});
+
+test('hasValidMagicBytes accepts genuine PDF/JPG/PNG and blocks spoofed files', () => {
+  const pdf = Buffer.from('%PDF-1.7\n...');
+  const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00]);
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const spoofedHtml = Buffer.from('<script>alert(1)</script>');
+
+  assert.equal(hasValidMagicBytes(pdf, 'application/pdf'), true);
+  assert.equal(hasValidMagicBytes(jpg, 'image/jpeg'), true);
+  assert.equal(hasValidMagicBytes(png, 'image/png'), true);
+
+  assert.equal(hasValidMagicBytes(spoofedHtml, 'image/png'), false);
+  assert.equal(hasValidMagicBytes(spoofedHtml, 'application/pdf'), false);
+  assert.equal(hasValidMagicBytes(pdf, 'image/jpeg'), false);
 });

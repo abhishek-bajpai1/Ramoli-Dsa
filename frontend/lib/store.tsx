@@ -67,6 +67,7 @@ interface PortalContextValue {
     docType: 'PAN' | 'CHEQUE' | 'OTHER'
   ) => Promise<{ ok: boolean; id?: string; fileName?: string; error?: string }>;
   getDocumentUrl: (docId: string) => string;
+  openDocument: (docId: string) => Promise<{ ok: boolean; error?: string }>;
   verifyAadhaarXml: (
     file: File,
     shareCode: string
@@ -454,6 +455,28 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
 
   const getDocumentUrl = (docId: string) => `${API_BASE}/documents/${docId}`;
 
+  const openDocument = async (docId: string): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const auth = await getFreshAuthHeaders();
+      const res = await fetch(`${API_BASE}/documents/${docId}/signed-url`, {
+        method: 'POST',
+        headers: auth,
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok || !body.token) {
+        return { ok: false, error: body.error || 'Could not authorize document view.' };
+      }
+      window.open(
+        `${API_BASE}/documents/${docId}?token=${encodeURIComponent(body.token)}`,
+        '_blank',
+        'noopener,noreferrer'
+      );
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Unable to open document.' };
+    }
+  };
+
   const createLead = async (data: {
     dsaId?: string;
     loanType: LoanType;
@@ -548,6 +571,7 @@ export function PortalProvider({ children }: { children: React.ReactNode }) {
         markPanVerified,
         uploadDocument,
         getDocumentUrl,
+        openDocument,
         verifyAadhaarXml,
       }}
     >

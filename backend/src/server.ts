@@ -5,7 +5,6 @@ dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 import express from 'express';
 import cors from 'cors';
 import mongoose from 'mongoose';
-import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import multer from 'multer';
 import AdmZip from 'adm-zip';
@@ -15,6 +14,7 @@ import { getNextSequence } from './models/Counter';
 import { DocumentFileModel } from './models/DocumentFile';
 import { LeadModel, ILead, LoanType, LeadStatus } from './models/Lead';
 import { verifyFirebaseIdToken, VerifiedFirebaseUser } from './lib/verifyFirebaseToken';
+import { createRateLimiter, hasValidMagicBytes } from './lib/security';
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -29,10 +29,24 @@ function getXmlAttr(xml: string, tag: string, attr: string): string {
 }
 
 const app = express();
+app.disable('x-powered-by');
 const PORT = Number(process.env.PORT || 4000);
 const JWT_SECRET = process.env.JWT_SECRET || 'ramoli_dsa_local_dev_secret';
 const MONGODB_URI = process.env.MONGODB_URI || '';
 const RECAPTCHA_SECRET_KEY = process.env.RECAPTCHA_SECRET_KEY || '';
+
+const publicRateLimit = createRateLimiter(30, 60 * 1000); // 30 req/min per IP
+const uploadRateLimit = createRateLimiter(15, 60 * 1000); // 15 uploads/min per IP
+
+// OWASP HTTP Security Headers
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
 
 async function verifyRecaptchaToken(token: string): Promise<boolean> {
   if (!RECAPTCHA_SECRET_KEY) return true;
@@ -251,7 +265,7 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-app.post('/api/auth/verify-captcha', async (req, res) => {
+app.post('/api/auth/verify-captcha', publicRateLimit, async (req, res) => {
   const token = String(req.body?.captchaToken || '').trim();
   const ok = await verifyRecaptchaToken(token);
   if (!ok) {
@@ -261,97 +275,9 @@ app.post('/api/auth/verify-captcha', async (req, res) => {
   res.json({ ok: true });
 });
 
-// ==================== AUTH ====================
-app.post('/api/auth/register', async (req, res) => {
-  try {
-    const { email, password, name } = req.body || {};
-    if (!email || !password || !name) {
-      res.status(400).json({ error: 'Name, email, and password are required.' });
-      return;
-    }
-    const normalized = String(email).trim().toLowerCase();
-    const existing = await UserModel.findOne({ email: normalized });
-    if (existing) {
-      res.status(409).json({ error: 'An account with this email already exists.' });
-      return;
-    }
-
-    const passwordHash = await bcrypt.hash(String(password), 10);
-    const userRole = ADMIN_EMAILS.includes(normalized) ? 'ADMIN' : 'DSA';
-    const created = await UserModel.create({
-      email: normalized,
-      name: String(name).trim(),
-      passwordHash,
-      role: userRole,
-    });
-
-    const token = jwt.sign(
-      { sub: String(created._id), email: created.email, role: created.role },
-      JWT_SECRET,
-      { expiresIn: '7d' }
-    );
-
-    res.status(201).json({
-      token,
-      user: {
-        id: String(created._id),
-        email: created.email,
-        name: created.name,
-        role: created.role,
-      },
-    });
-  } catch (err) {
-    console.error('Register error:', err);
-    res.status(500).json({ error: 'Failed to create account.' });
-  }
-});
-
-app.post('/api/auth/login', async (req, res) => {
-  try {
-    const { email, password } = req.body || {};
-    if (!email || !password) {
-      res.status(400).json({ error: 'Email and password are required.' });
-      return;
-    }
-
-    const normalized = String(email).trim().toLowerCase();
-    const user = await UserModel.findOne({ email: normalized });
-    if (!user) {
-      res.status(401).json({ error: 'Invalid email or password.' });
-      return;
-    }
-
-    const valid = user.passwordHash
-      ? await bcrypt.compare(String(password), user.passwordHash)
-      : false;
-    if (!valid) {
-      res.status(401).json({ error: 'Invalid email or password.' });
-      return;
-    }
-
-    const token = jwt.sign(
-      { sub: String(user._id), email: user.email, role: user.role },
-      JWT_SECRET,
-      { expiresIn: '7d' }
-    );
-
-    res.json({
-      token,
-      user: {
-        id: String(user._id),
-        email: user.email,
-        name: user.name,
-        role: user.role,
-      },
-    });
-  } catch (err) {
-    console.error('Login error:', err);
-    res.status(500).json({ error: 'Failed to sign in.' });
-  }
-});
-
+// ==================== AUTH (FIREBASE JWT ONLY) ====================
 // Cryptographically verifies Firebase ID token before syncing user to MongoDB
-app.post('/api/auth/firebase-sync', async (req, res) => {
+app.post('/api/auth/firebase-sync', publicRateLimit, async (req, res) => {
   try {
     const firebaseUser = await verifyBearerToken(req);
     if (!firebaseUser) {
@@ -396,8 +322,8 @@ app.post('/api/auth/firebase-sync', async (req, res) => {
   }
 });
 
-// ==================== REAL DOCUMENT STORAGE (PDF / JPG / PNG) ====================
-app.post('/api/documents/upload', upload.single('file'), async (req, res) => {
+// ==================== REAL DOCUMENT STORAGE (PROTECTED + MAGIC-BYTE CHECKED) ====================
+app.post('/api/documents/upload', uploadRateLimit, upload.single('file'), async (req, res) => {
   try {
     const file = req.file;
     if (!file) {
@@ -407,6 +333,12 @@ app.post('/api/documents/upload', upload.single('file'), async (req, res) => {
     const allowedMimes = ['application/pdf', 'image/jpeg', 'image/png'];
     if (!allowedMimes.includes(file.mimetype)) {
       res.status(400).json({ error: 'Only PDF, JPG, and PNG files are allowed.' });
+      return;
+    }
+    if (!hasValidMagicBytes(file.buffer, file.mimetype)) {
+      res.status(400).json({
+        error: 'File content does not match declared file type (magic-byte check failed).',
+      });
       return;
     }
 
@@ -435,14 +367,92 @@ app.post('/api/documents/upload', upload.single('file'), async (req, res) => {
   }
 });
 
+// Issues a short-lived (5-minute) signed URL token after verifying Admin or document owner
+app.post('/api/documents/:id/signed-url', async (req, res) => {
+  try {
+    const auth = await resolveAuthUser(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const doc = await DocumentFileModel.findById(req.params.id).select('_id uploadedByEmail');
+    if (!doc) {
+      res.status(404).json({ error: 'Document not found.' });
+      return;
+    }
+
+    const isAdmin = auth.dbUser?.role === 'ADMIN';
+    if (!isAdmin) {
+      const ownsDoc =
+        doc.uploadedByEmail?.toLowerCase() === auth.firebaseUser.email ||
+        Boolean(
+          await DsaModel.exists({
+            email: auth.firebaseUser.email,
+            $or: [{ kycDocId: String(doc._id) }, { chequeDocId: String(doc._id) }],
+          })
+        );
+      if (!ownsDoc) {
+        res.status(403).json({ error: 'Access denied to this document.' });
+        return;
+      }
+    }
+
+    const signedToken = jwt.sign(
+      { docId: String(doc._id), purpose: 'doc_view' },
+      JWT_SECRET,
+      { expiresIn: '5m' }
+    );
+    res.json({ token: signedToken, expiresInSeconds: 300 });
+  } catch {
+    res.status(404).json({ error: 'Document not found.' });
+  }
+});
+
 app.get('/api/documents/:id', async (req, res) => {
   try {
+    const queryToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+    let authorized = false;
+
+    if (queryToken) {
+      try {
+        const decoded = jwt.verify(queryToken, JWT_SECRET) as jwt.JwtPayload;
+        if (decoded.purpose === 'doc_view' && decoded.docId === req.params.id) {
+          authorized = true;
+        }
+      } catch {
+        authorized = false;
+      }
+    }
+
+    if (!authorized) {
+      const auth = await resolveAuthUser(req);
+      if (auth) {
+        if (auth.dbUser?.role === 'ADMIN') {
+          authorized = true;
+        } else {
+          const ownsDoc = Boolean(
+            await DsaModel.exists({
+              email: auth.firebaseUser.email,
+              $or: [{ kycDocId: req.params.id }, { chequeDocId: req.params.id }],
+            })
+          );
+          authorized = ownsDoc;
+        }
+      }
+    }
+
+    if (!authorized) {
+      res.status(401).json({ error: 'Valid signed link or authorization required to view document.' });
+      return;
+    }
+
     const doc = await DocumentFileModel.findById(req.params.id);
     if (!doc) {
       res.status(404).json({ error: 'Document not found.' });
       return;
     }
     res.setHeader('Content-Type', doc.mimeType);
+    res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader(
       'Content-Disposition',
       `inline; filename="${doc.fileName.replace(/["\r\n]/g, '')}"`
@@ -505,7 +515,7 @@ app.get('/api/dsas/:id', async (req, res) => {
   }
 });
 
-app.post('/api/dsas', async (req, res) => {
+app.post('/api/dsas', publicRateLimit, async (req, res) => {
   try {
     const body = req.body || {};
     if (RECAPTCHA_SECRET_KEY) {
